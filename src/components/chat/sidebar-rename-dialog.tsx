@@ -63,6 +63,7 @@ export function SidebarRenameDialog({
             name="chat-title"
             ref={renameInputRef}
             type="text"
+            dir="auto"
             value={renameValue}
             onChange={(event) => onRenameValueChange(event.target.value)}
             onKeyDown={(event) => {

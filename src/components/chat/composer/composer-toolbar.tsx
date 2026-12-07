@@ -7,6 +7,7 @@ import { ArrowUp, Mic, MicOff, Paperclip, Square, Trash2 } from 'lucide-react'
 
 interface ComposerToolbarProps {
   canInteract: boolean
+  supportsAttachments: boolean
   isSending: boolean
   canSend: boolean
   showClear: boolean
@@ -23,6 +24,7 @@ interface ComposerToolbarProps {
 
 export function ComposerToolbar({
   canInteract,
+  supportsAttachments,
   isSending,
   canSend,
   showClear,
@@ -36,6 +38,28 @@ export function ComposerToolbar({
   onSend,
   onStop
 }: ComposerToolbarProps) {
+  const attachmentLabel = supportsAttachments
+    ? 'Attach file'
+    : 'Attachments are not supported for this agent yet'
+  const attachmentDisabled = !canInteract || !supportsAttachments
+
+  const attachButton = (
+    <AppIconButton
+      size="icon-sm"
+      variant="ghost"
+      disabled={attachmentDisabled}
+      onClick={() => {
+        if (supportsAttachments) {
+          fileInputRef.current?.click()
+        }
+      }}
+      aria-label={attachmentLabel}
+      className="text-muted-foreground hover:text-foreground hover:bg-primary/5 rounded-full transition-colors duration-200"
+    >
+      <Paperclip aria-hidden="true" />
+    </AppIconButton>
+  )
+
   return (
     <div className="flex items-center justify-between px-3 pb-3">
       <div className="flex items-center gap-2">
@@ -45,21 +69,19 @@ export function ComposerToolbar({
           name="attachments"
           accept={ATTACHMENTS_ACCEPT}
           multiple
+          disabled={!supportsAttachments}
           className="hidden"
-          aria-label="Attach file"
+          aria-label={attachmentLabel}
           onChange={onFileUpload}
         />
-        <ButtonWithTooltip label="Attach file">
-          <AppIconButton
-            size="icon-sm"
-            variant="ghost"
-            disabled={!canInteract}
-            onClick={() => fileInputRef.current?.click()}
-            aria-label="Attach file"
-            className="text-muted-foreground hover:text-foreground hover:bg-primary/5 rounded-full transition-colors duration-200"
-          >
-            <Paperclip aria-hidden="true" />
-          </AppIconButton>
+        <ButtonWithTooltip label={attachmentLabel}>
+          {supportsAttachments ? (
+            attachButton
+          ) : (
+            <span tabIndex={0} className="inline-flex cursor-not-allowed rounded-full">
+              {attachButton}
+            </span>
+          )}
         </ButtonWithTooltip>
         {showClear && (
           <ButtonWithTooltip label="Clear conversation history">

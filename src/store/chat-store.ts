@@ -6,6 +6,7 @@ import {
   getChatFallbackTitle
 } from '@/lib/chat-utils'
 import { AppError } from '@/lib/errors'
+import { createCheckpoint1MockSeed } from '@/lib/mock-seed'
 import type { Chat, ChatMessage, Persona } from '@/lib/types'
 import { CACHE_KEY } from '@/services/constant'
 import { toast } from 'sonner'
@@ -66,11 +67,6 @@ function deriveConversationTitleIfNeeded(
 ): string | undefined {
   const isFirstMessage = previousCount === 0 && normalizedMessages.length > 0
   if (!isFirstMessage) {
-    return undefined
-  }
-
-  const isDefaultPersona = !existingChat.personaId || existingChat.personaId === DefaultPersona.id
-  if (!isDefaultPersona) {
     return undefined
   }
 
@@ -228,25 +224,37 @@ export const useChatStore = create<ChatState>()(
         const storedChatList = chatRepo.loadChatList()
         const storedCurrentChatId = chatRepo.loadCurrentChatId()
 
-        for (const chat of storedChatList) {
-          const storedMessagesRaw = chatRepo.loadMessagesRaw(chat.id)
-          const storedMessages: ChatMessage[] = []
+        let initialChats = storedChatList
+        let requestedCurrentId = storedCurrentChatId
 
-          for (const rawMessage of storedMessagesRaw) {
-            const parsed = coerceStoredMessage(rawMessage)
-            if (parsed) {
-              storedMessages.push(parsed)
-            }
+        if (storedChatList.length === 0) {
+          const seed = createCheckpoint1MockSeed()
+          initialChats = seed.chats
+          requestedCurrentId = seed.activeChatId
+
+          for (const chat of seed.chats) {
+            const seededMessages = seed.messagesByChatId[chat.id] ?? []
+            chatRepo.commitConversation(chat.id, seededMessages, { persist: true })
           }
+        } else {
+          for (const chat of storedChatList) {
+            const storedMessagesRaw = chatRepo.loadMessagesRaw(chat.id)
+            const storedMessages: ChatMessage[] = []
 
-          const normalizedMessages = ensureMessageIds(storedMessages)
-          chatRepo.setMessages(chat.id, normalizedMessages)
+            for (const rawMessage of storedMessagesRaw) {
+              const parsed = coerceStoredMessage(rawMessage)
+              if (parsed) {
+                storedMessages.push(parsed)
+              }
+            }
+
+            const normalizedMessages = ensureMessageIds(storedMessages)
+            chatRepo.setMessages(chat.id, normalizedMessages)
+          }
         }
 
-        const chatList = sortChatsByPinnedThenRecent(
-          storedChatList.length > 0 ? storedChatList : [createChatRecord()]
-        )
-        const currentChatId = resolveCurrentId(chatList, storedCurrentChatId)
+        const chatList = sortChatsByPinnedThenRecent(initialChats)
+        const currentChatId = resolveCurrentId(chatList, requestedCurrentId)
 
         set({ chatList, currentChatId, isChatHydrated: true })
       } catch (error) {

@@ -8,6 +8,8 @@ import { useInViewport } from '@/hooks/use-in-viewport'
 import { useVoiceRecognition } from '@/hooks/use-voice-recognition'
 import { getItem, removeItem, setItem } from '@/lib/client-storage'
 import { CACHE_KEY } from '@/services/constant'
+import { selectCurrentChatId, selectGetChatById, useChatStore } from '@/store/chat-store'
+import { selectGetPersonaById, usePersonaStore } from '@/store/persona-store'
 
 import { ComposerAttachments } from './composer/composer-attachments'
 import { ComposerError } from './composer/composer-error'
@@ -87,6 +89,13 @@ const ChatComposerComponent = forwardRef<ChatComposerHandle, ChatComposerProps>(
     const chatInputId = useId()
     const helperTextId = useId()
     const errorTextId = useId()
+
+    const currentChatId = useChatStore(selectCurrentChatId)
+    const getChatById = useChatStore(selectGetChatById)
+    const getPersonaById = usePersonaStore(selectGetPersonaById)
+    const activeChat = getChatById(currentChatId)
+    const activePersona = activeChat?.personaId ? getPersonaById(activeChat.personaId) : undefined
+    const supportsAttachments = activePersona?.supportsAttachments ?? false
 
     const hasText = message.trim().length > 0
     const hasContent = hasText || hasAttachments
@@ -216,6 +225,16 @@ const ChatComposerComponent = forwardRef<ChatComposerHandle, ChatComposerProps>(
       [setComposerError]
     )
 
+    const handleTextareaPaste = useCallback(
+      (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+        if (!supportsAttachments) {
+          return
+        }
+        handlePaste(e)
+      },
+      [handlePaste, supportsAttachments]
+    )
+
     const showPlaceholder = !message && !isComposerFocused && !hasAttachments
 
     return (
@@ -252,13 +271,14 @@ const ChatComposerComponent = forwardRef<ChatComposerHandle, ChatComposerProps>(
                 composingRef.current = false
               }}
               onKeyDown={handleKeypress}
-              onPaste={handlePaste}
+              onPaste={handleTextareaPaste}
             />
 
             {composerError && <ComposerError errorTextId={errorTextId} message={composerError} />}
 
             <ComposerToolbar
               canInteract={canInteract}
+              supportsAttachments={supportsAttachments}
               isSending={isSending}
               canSend={canSend}
               showClear={showClear}

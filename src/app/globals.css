@@ -436,8 +436,19 @@ textarea[data-composer-textarea='true'] {
 
   table th,
   table td {
-    @apply border border-border p-3 text-left;
+    @apply border border-border p-3 text-start;
   }
+}
+
+.markdown-body code {
+  unicode-bidi: isolate;
+}
+
+.markdown-body pre,
+.markdown-body pre code {
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
 }
 
 ::view-transition-old(root),

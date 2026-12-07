@@ -37,13 +37,29 @@ export function coercePersonaId(value: string | undefined): Persona['id'] | unde
 }
 
 export const DefaultPersona: Persona = {
-  id: 'chatgpt' as Persona['id'],
+  id: 'agent-general' as Persona['id'],
   role: 'system',
-  name: 'ChatGPT',
-  prompt: 'You are a professional, friendly, and helpful AI assistant.'
+  name: 'סוכן כללי',
+  prompt: 'עוזר כללי לשאלות, סיכומים וכתיבה בעברית ובאנגלית (נתוני דמה לבקרה 1).',
+  supportsAttachments: false
 }
 
-export const DefaultPersonas: Persona[] = [DefaultPersona]
+export const SecondaryMockPersona: Persona = {
+  id: 'agent-research' as Persona['id'],
+  role: 'system',
+  name: 'סוכן מחקר וסיכום',
+  prompt: 'עוזר לניתוח מסמכים, השוואות טכניות וסיכום מקורות (נתוני דמה לבקרה 1).',
+  supportsAttachments: false
+}
+
+export const DefaultPersonas: Persona[] = [DefaultPersona, SecondaryMockPersona]
+
+export function findDefaultPersonaById(id?: string | null): Persona | undefined {
+  if (!id) {
+    return undefined
+  }
+  return DefaultPersonas.find((persona) => persona.id === id)
+}
 
 export function coercePersona(persona: JsonValue | Persona | undefined): Persona | undefined {
   if (!isJsonObject(persona)) {
@@ -55,11 +71,13 @@ export function coercePersona(persona: JsonValue | Persona | undefined): Persona
   const personaId = coercePersonaId(readJsonString(persona, 'id'))
   const role: Persona['role'] = 'system'
 
-  if (
-    (personaId === DefaultPersona.id || (!personaId && name === DefaultPersona.name)) &&
-    prompt === DefaultPersona.prompt
-  ) {
-    return DefaultPersona
+  const matchedDefault = DefaultPersonas.find(
+    (defaultPersona) =>
+      (personaId === defaultPersona.id || (!personaId && name === defaultPersona.name)) &&
+      prompt === defaultPersona.prompt
+  )
+  if (matchedDefault) {
+    return matchedDefault
   }
 
   const id = personaId ?? createPersonaId()

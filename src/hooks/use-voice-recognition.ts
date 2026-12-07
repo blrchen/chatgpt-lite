@@ -48,7 +48,7 @@ export function useVoiceRecognition({
     }
 
     const recognition = new SpeechRecognition()
-    const preferredLanguage = navigator.language || document.documentElement.lang || 'en-US'
+    const preferredLanguage = navigator.language || 'he-IL'
     recognition.continuous = true
     recognition.interimResults = true
     recognition.lang = preferredLanguage
