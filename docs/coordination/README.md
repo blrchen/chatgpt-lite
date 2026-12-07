@@ -24,8 +24,8 @@
 | שלב | סטטוס | PR | מסמך תוצר | הערות ושערים פתוחים |
 | --- | --- | --- | --- | --- |
 | **דרישות מוצר** | מאושר | `main` | [`docs/PRODUCT_REQUIREMENTS_HE.md`](../PRODUCT_REQUIREMENTS_HE.md) | מסמך הדרישות המאושר |
-| **בקרה 0 — תכנון טכני ושימור UX** | סקירה תכנונית התקבלה; ממתין להשלמת נוהל תיאום ולאישור דוד | [PR #1](https://github.com/dzisu/n8n-agent-chat-lite/pull/1) | [`docs/ARCHITECTURE_CHECKPOINT_0_HE.md`](../ARCHITECTURE_CHECKPOINT_0_HE.md) | 7 הכרעות דוד ותיקון אידמפוטנטיות/מצב `unknown` עוגנו (`95ca730`); עצירה עד אישור מפורש של דוד |
-| **בקרה 1 — אימות שימור UX ו־RTL מבודד** | טרם החלה | — | — | חסומה עד אישור דוד בסיום בקרה 0 |
+| **בקרה 0 — תכנון טכני ושימור UX** | אושר (שמעון ודוד) | [PR #1](https://github.com/dzisu/n8n-agent-chat-lite/pull/1) | [`docs/ARCHITECTURE_CHECKPOINT_0_HE.md`](../ARCHITECTURE_CHECKPOINT_0_HE.md) | 7 הכרעות דוד ותיקון אידמפוטנטיות/מצב `unknown` עוגנו (`95ca730`), נוהל תיאום הושלם (`9094ebe`), ושער בקרה 0 אושר ב־[תגובת האישור](https://github.com/dzisu/n8n-agent-chat-lite/pull/1#issuecomment-7498008138) (ללא מיזוג PR #1) |
+| **בקרה 1 — אימות שימור UX ו־RTL מבודד** | ממתין לבדיקת שמעון ואישור דוד | [PR #2](https://github.com/dzisu/n8n-agent-chat-lite/pull/2) | [`docs/CHECKPOINT_1_REPORT_HE.md`](https://github.com/dzisu/n8n-agent-chat-lite/blob/feat/checkpoint-1-ux-rtl/docs/CHECKPOINT_1_REPORT_HE.md) | הוגש בענף נפרד (`feat/checkpoint-1-ux-rtl`, דוח האימות נמצא בענף PR #2); עצירה עד בדיקת שמעון ואישור דוד לפני בקרה 2 |
 | **בקרה 2 — אחסון והזדהות** | טרם החלה | — | — | שער מקדים: אימות זמינות Reverse Proxy עם TLS + Auth המגן על כל נתיבי ה־API (אחרת הצגת חלופה לאישור דוד) |
 | **בקרה 3 — מתאם n8n והקשרים** | טרם החלה | — | — | הערת קבלה מבקרה 0: לוודא ב־E2E יישוב ריצה תקועה ב־`in_progress` והאם הפעולה החיצונית עצמה תומכת במפתח אידמפוטנטיות (נפילה אחרי פעולה חיצונית ולפני שמירת תוצאה); עד אימות מלא נשארים במדיניות `unknown` ללא retry אוטומטי |
 | **בקרה 4 — מוכנות לפריסה** | טרם החלה | — | — | סיום השלב אינו אישור פריסה; פריסה דורשת אישור דוד נפרד |
