@@ -1,6 +1,6 @@
 # תכנון טכני ומפת שימור UX — בקרה 0
 
-סטטוס: ממתין לבדיקת שמעון ואישור דוד · 2026-12-07
+סטטוס: עודכן לאחר הערות בדיקת PR #1 — ממתין לבדיקה חוזרת של שמעון ולאישור סופי של דוד לפני בקרה 1 · 2026-12-07
 בסיס קוד נבדק: `dzisu/n8n-agent-chat-lite` (`main`, קומיט `a99a029`) · מקור דרישות: `docs/PRODUCT_REQUIREMENTS_HE.md`
 מגיש: שוקי · היקף שלב זה: תכנון ארכיטקטוני ומפת UX בלבד (ללא שינויי קוד)
 
@@ -76,9 +76,9 @@ CREATE TABLE messages (
   role              TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
   parts_json        TEXT NOT NULL,           -- JSON של ChatMessagePart[] (תואם UI קיים)
   text_content      TEXT NOT NULL DEFAULT '',-- טקסט נקי לעיבוד פנימי (לא נרשם ללוגים)
-  client_request_id TEXT,                    -- מזהה אידמפוטנטיות מן הלקוח למניעת כפילויות
+  client_request_id TEXT,                    -- מזהה בקשת לקוח: מונע שורות כפולות ב-SQLite ומתאם אידמפוטנטיות רק מול workflow שאימת זאת
   status            TEXT NOT NULL DEFAULT 'completed'
-                    CHECK (status IN ('pending', 'completed', 'failed', 'aborted')),
+                    CHECK (status IN ('pending', 'completed', 'failed', 'unknown', 'aborted')),
   created_at        TEXT NOT NULL,           -- ISO-8601 UTC
   UNIQUE (chat_id, seq)
 );
@@ -90,6 +90,11 @@ CREATE UNIQUE INDEX idx_messages_chat_client_req
   ON messages (chat_id, client_request_id)
   WHERE client_request_id IS NOT NULL;
 ```
+
+הבחנה מחייבת בין מצבי שגיאה ב־`messages.status`:
+- **`failed`:** כשל ודאי לפני הרצת לוגיקת ה־workflow ב־n8n (למשל אימות בקשה שנכשל או דחיית חיבור מיידית לפני שליחה).
+- **`unknown`:** timeout, ניתוק קשר לאחר שליחת הבקשה, `502`/`503`/`504`, או תשובה קטועה/לא קריאה — מצב שבו n8n עלול להיות כבר במהלך ריצה או שהשלים את הביצוע ותשובתו אבדה.
+- **`aborted`:** המשתמש עצר את ההמתנה (`Stop`); ייתכן שהריצה ב־n8n כבר החלה בצד המרוחק.
 
 ### 3.2 עקרונות שמירה וטעינה מדורגת
 - **שמירה מצטברת בלבד:** כל שליחה מבצעת `INSERT` לשורת הודעת משתמש ולשורת תשובת סוכן ועדכון `chats.updated_at` — לעולם לא שכתוב של כל השיחה.
@@ -116,12 +121,15 @@ CREATE UNIQUE INDEX idx_messages_chat_client_req
     "timeoutMs": 60000,
     "supportsStreaming": false,
     "supportsAttachments": false,
+    "idempotencyVerified": false,
+    "mayMutateState": true,
     "contextPolicy": { "mode": "none" }
   }
 ]
 ```
 
-ה־API הפומבי (למשתמש המאומת) `GET /api/personas` מחזיר לדפדפן **רק** שדות תצוגה בטוחים: `id`, `name`, `description`, `isDefault`, `capabilities` (`{ streaming, attachments }`). כתובת `webhookUrl`, שמות headers וסודות לעולם לא נשלחים ללקוח.
+השדות `idempotencyVerified` (ברירת מחדל `false`; מותר להפעיל `true` רק לאחר מימוש ואימות E2E של מניעת כפילות בצד ה־workflow בבקרה 3) ו־`mayMutateState` (ברירת מחדל שמרנית `true` אלא אם הוכח שהסוכן לקריאה בלבד) הם שדות שרת פנימיים בלבד.
+ה־API הפומבי (למשתמש המאומת) `GET /api/personas` מחזיר לדפדפן **רק** שדות תצוגה בטוחים: `id`, `name`, `description`, `isDefault`, `capabilities` (`{ streaming, attachments }`). כתובת `webhookUrl`, שמות headers, מדיניות פנימית וסודות לעולם לא נשלחים ללקוח.
 
 ---
 
@@ -129,11 +137,11 @@ CREATE UNIQUE INDEX idx_messages_chat_client_req
 
 כל האתר (`/`, `/chat`) וכל נתיבי ה־API (`/api/chat`, `/api/chats/**`, `/api/personas`, `/api/parse-pdf`) חייבים להיות מוגנים בהזדהות יחידה — ללא יוצא מן הכלל (למעט `/api/health` ברשת פנימית או `/login` ו־`/api/auth/login` בחלופה ב').
 
-### חלופה א׳ (מומלצת — בהתאם לדרישה 2.4): הזדהות ב־Reverse Proxy מאובטח ב־TLS + שכבת אימות פנימית
-- ה־Reverse Proxy (כגון Caddy / Nginx + Authelia / Authentik / Basic Auth מעל TLS) מגן על `/*` לפני שהבקשה מגיעה לקונטיינר.
+### חלופה א׳ (מועדפת בכפוף לאימות סביבת הפריסה — בהתאם להחלטה 6 ב־PR #1): הזדהות ב־Reverse Proxy מאובטח ב־TLS + שכבת אימות פנימית
+- חלופה זו תיבחר **רק אם יאומת** לפני בקרה 2 שבסביבת הפריסה קיים Reverse Proxy מאובטח ב־TLS עם מנגנון Auth זמין, ושהוא מגן על כלל האתר ועל **כל** נתיבי ה־API (`/api/chat`, `/api/chats/**`, `/api/personas`, `/api/parse-pdf` וכו׳) לפני שהבקשה מגיעה לקונטיינר.
 - הקונטיינר מאזין רק ברשת Docker פנימית / `127.0.0.1` ולא נגיש ישירות מהאינטרנט.
-- להגנת עומק (Defense in Depth): ה־Proxy מוסיף header פנימי קבוע (למשל `X-Internal-Proxy-Secret` + `X-Authenticated-User`) שהאפליקציה מאמתת ב־`proxy.ts` ובכל Route Handler מול משתנה סביבה `PROXY_AUTH_SHARED_SECRET`.
-- **יתרונות:** אפס לוגיקת סיסמאות בקוד האפליקציה, אחיד עם תשתיות שרת קיימות, מאובטח ב־TLS.
+- להגנת עומק (Defense in Depth): ה־Proxy מוסיף header פנימי קבוע (למשל `X-Internal-Proxy-Secret` + `X-Authenticated-User`) שהאפליקציה מאמתת ב־`proxy.ts` ובכל Route Handler (`requireAuth`) מול משתנה סביבה `PROXY_AUTH_SHARED_SECRET`.
+- אם בסביבת הפריסה לא יאומת מנגנון Proxy + Auth המכסה את כלל נתיבי ה־API, **לא ממשיכים אוטומטית** אלא מציגים לדוד חלופה מלאה (כגון חלופה ב׳ להלן) לאישור לפני תחילת בקרה 2.
 
 ### חלופה ב׳ (חלופה מלאה אם אין מנגנון Auth קיים ב־Reverse Proxy): התחברות יחידה מובנית באפליקציה
 - סיסמת משתמש יחיד מוגדרת ב־env כ־hash (`APP_AUTH_PASSWORD_HASH`, scrypt/argon2id) + `APP_SESSION_SECRET` לחתימת cookie.
@@ -172,14 +180,17 @@ CREATE UNIQUE INDEX idx_messages_chat_client_req
 4. אימות אידמפוטנטיות לפי `(chat_id, client_request_id)`:
    - אם כבר `completed` — מחזיר את תשובת הסוכן שנשמרה בלי לשכפל הודעה ובלי לקרוא שוב ל־n8n.
    - אם `pending` — מחזיר `409 request_in_progress` למניעת קריאה מקבילה כפולה.
-   - אם `failed` / `aborted` — ממחזר את שורת הודעת המשתמש הקיימת (ללא כפילות!) ומנסה שוב מול n8n.
+   - אם `unknown` או `aborted`:
+     - כאשר `idempotencyVerified === false` (ברירת המחדל): השרת **חוסם** שליחה חוזרת עם אותו `clientRequestId` (`409 outcome_unknown_retry_blocked`), **אינו** מבצע retry אוטומטי ואינו מפעיל שוב את n8n מאחורי הקלעים.
+     - רק כאשר `idempotencyVerified === true` (לאחר מימוש ואימות E2E של מנגנון אידמפוטנטיות בצד ה־workflow לפי סעיף 5.4): מותרת קריאת replay עם אותו `clientRequestId` כדי לשלוף תוצאה שכבר נשמרה בצד ה־workflow או לקבל `in_progress`.
+   - אם `failed` (כשל ודאי לפני הפעלת לוגיקת ה־workflow ב־n8n) — ניתן למחזר את שורת הודעת המשתמש הקיימת (ללא כפילות) לניסיון מפורש חוזר.
 
 ### 5.2 חוזה App Server → n8n Webhook (בקשה)
 - **Method & URL:** `POST <webhookUrl מתוך Allowlist בשרת בלבד>`
 - **Headers:**
   - `Content-Type: application/json`
   - `<authHeaderName>: <secret מ־env>` (כגון `X-Webhook-Secret` או `Authorization: Bearer ...`)
-  - `X-Idempotency-Key: <clientRequestId>`
+  - `X-Idempotency-Key: <clientRequestId>` *(לתשומת לב: שליחת header זה לבדה **אינה** מונעת הפעלה כפולה ב־n8n, שכן ל־n8n אין מניעת כפילויות מובנית עבורו; הוא משמש רק כמפתח קורלציה עבור workflows המיישמים במפורש את מנגנון סעיף 5.4 mode ב׳)*
   - `X-Request-Id: <serverRequestId>`
 - **Body (ברירת מחדל — `contextPolicy.mode = "none"`):**
 
@@ -213,10 +224,29 @@ CREATE UNIQUE INDEX idx_messages_chat_client_req
   ```
   המתאם יתמוך באופן מבוקר גם בשמות השדות הנפוצים ב־n8n (`reply` / `output` / `text` / מערך עם איבר ראשון) ויבצע אימות מחמיר שהתקבל טקסט לא ריק; אחרת יחזיר שגיאת `upstream_invalid_response`.
 - **Streaming אופציונלי:** אם סוכן מסומן `supportsStreaming: true` ומחזיר `text/event-stream` או NDJSON, השרת מזרים חלקים בזמן אמת; אחרת השרת מציג לדפדפן חיווי `thinking` בזמן ההמתנה ואז שולח את התשובה המלאה דרך אותו ערוץ `createUIMessageStreamResponse` של `@ai-sdk/react` כדי לשמר את מנוע ה־UI המקורי ללא שינוי.
-- **שגיאות ו־Timeout:**
+- **שגיאות, Timeout ומצב לא-ידוע:**
   - לכל סוכן `timeoutMs` מוגדר (ברירת מחדל 60 שניות), מקושר ל־`AbortSignal` של הבקשה.
-  - בכשל HTTP (`4xx`/`5xx`), timeout או תשובה לא תקינה: הודעת המשתמש נשמרת בסטטוס `failed` (לא אובדת!), לא מוצגת הצלחה שגויה, וה־UI מציג שגיאה נקייה המאפשרת retry בטוח עם אותו `clientRequestId`.
+  - בכשל רשת/timeout לאחר שליחה ל־n8n, ניתוק תשובה, שגיאת `502`/`503`/`504`, או תשובה קטועה/לא קריאה: הודעת המשתמש נשמרת בסטטוס **`unknown`** (אינה נמחקת ואינה מוצגת כהצלחה), **לא מתבצע שום retry אוטומטי**, וה־UI מציג הודעה ברורה שהתוצאה אינה ידועה וייתכן שהבקשה כבר רצה או הושלמה ב־n8n (קריטי במיוחד בסוכנים שמסוגלים לשנות מצב).
+  - רק בכשל ודאי לפני ביצוע לוגיקת n8n (כגון שגיאת ולידציה מוקדמת או דחיית חיבור מיידית לפני עיבוד) ההודעה נשמרת כ־`failed`.
   - לעולם לא נחשפים לדפדפן כתובת ה־webhook, גוף שגיאה גולמי של n8n או headers פנימיים.
+
+### 5.4 מדיניות אידמפוטנטיות, Timeout ומצב לא-ידוע (Unknown Outcome)
+> **הבהרה מחייבת:** כותרת `X-Idempotency-Key` לבדה **אינה** מונעת הפעלה כפולה לאחר timeout או אובדן תשובה. מפתח `UNIQUE (chat_id, client_request_id)` ב־SQLite מונע כפילות שורות בצד האפליקציה בלבד — לא בצד ה־workflow ב־n8n. לכן **אין הבטחה לשום retry בטוח לפני מימוש ובדיקה מקצה לקצה (E2E)**, ובפרט עבור סוכנים המסוגלים לשנות מצב (`mayMutateState: true`).
+
+לפיכך החוזה מגדיר שני מצבים מפורשים בלבד:
+
+1. **מצב ברירת מחדל — מדיניות מצב לא-ידוע ללא retry אוטומטי (`idempotencyVerified: false`):**
+   - **אפס retry אוטומטי:** לא בדפדפן ולא בשרת האפליקציה (ללא לולאת ניסיונות חוזרים אחרי timeout, ניתוק או `5xx`).
+   - **תיעוד מצב אמת:** כל timeout או אי־ודאות לאחר שליחה נשמר ב־SQLite כ־`unknown`, עצירה יזומה נשמרת כ־`aborted`, ורק כשל ודאי לפני ריצה נשמר כ־`failed`.
+   - **חסימת retry עיוור:** השרת דוחה ניסיון חוזר עם אותו `clientRequestId` כשהרשומה בסטטוס `unknown` או `aborted` (`409 outcome_unknown_retry_blocked`).
+   - **שקיפות למשתמש בסוכנים משני מצב:** ה־UI מציג אזהרה גלויה שהפעולה ייתכן שכבר בוצעה ב־n8n ואין להפעיל retry אוטומטי; אם המשתמש מבקש לנסות שוב ביודעין לאחר בדיקה, הדבר יישלח כבקשה חדשה במודע (עם `clientRequestId` חדש).
+
+2. **מצב אופציונלי מאומת — מנגנון אידמפוטנטיות ממשי בצד ה־workflow ב־n8n (`idempotencyVerified: true`):**
+   - **אחסון אידמפוטנטיות מתמיד בצד n8n:** מאגר מתמיד (Postgres / Redis / SQLite חיצוני לריצת ה־workflow) עם מפתח ייחודי לפי `(sessionId, requestId)` או `requestId` + TTL מתאים.
+   - **נעילה אטומית בכניסה ל־workflow (לפני כל node משנה מצב, כלי או קריאת LLM):** ביצוע פעולה אטומטית (`INSERT ... ON CONFLICT DO NOTHING` או `SET NX`) עם סטטוס `in_progress`.
+   - **התנהגות בקריאה כפולה בזמן ריצה:** אם המפתח כבר בסטטוס `in_progress`, ה־workflow מחזיר מיד `409` / `{ "status": "in_progress" }` **בלי** להריץ מחדש כלים או סוכן.
+   - **שמירת תוצאה לפני תשובה:** בסיום מוצלח ה־workflow שומר את התוצאה הסופית (`reply`, `sources`, `executionId`) תחת אותו `requestId` לפני שליחת ה־HTTP response; קריאת replay חוזרת עם אותו `requestId` מחזירה את התוצאה השמורה בלבד ללא הרצה נוספת.
+   - **תנאי סף להפעלה:** סימון `idempotencyVerified: true` בקונפיגורציית סוכן מותר **רק לאחר** בדיקת E2E מתועדת בבקרה 3 המדמה timeout / אובדן תשובה לאחר השלמת n8n ומוכיחה אפס הרצה כפולה ואפס שינוי מצב כפול.
 
 ---
 
@@ -241,74 +271,41 @@ CREATE UNIQUE INDEX idx_messages_chat_client_req
 | **חשיפת סודות בריפו או בלוגים** | דליפת webhook URL, token או תוכן שיחות ל־git/stdout | אפס סודות בריפו (`.env.example` ו־`agents.example.json` דמה בלבד); לוגים מובנים ללא גוף הודעות, ללא tokens וללא URL מלא. |
 | **חשיפת קונטיינר / SQLite** | האזנה ציבורית לפורט 3000 או קובץ DB פתוח | האזנה ל־`127.0.0.1`/רשת Docker פנימית בלבד; קובץ SQLite ב־volume ייעודי בהרשאות `1001:1001`. |
 | **CSRF / קריאות מאתר חיצוני** | שימוש ב־session cookie מאתר צד ג׳ | `SameSite=Lax` + בדיקת `Origin`/`Host` בפעולות משנות מצב (`POST`/`PATCH`/`DELETE`). |
-| **הודעות כפולות ב־Retry / לחיצה כפולה** | רשת איטית גורמת לשליחה חוזרת של אותה הודעה | `clientRequestId` עם `UNIQUE INDEX (chat_id, client_request_id)` ו־`X-Idempotency-Key` אל n8n. |
+| **הודעות כפולות ב־Retry / Timeout / לחיצה כפולה** | לחיצה כפולה, או שליחה חוזרת לאחר timeout כשתשובת n8n אבדה לאחר ביצוע | בצד האפליקציה: `UNIQUE (chat_id, client_request_id)` + `409 request_in_progress`. בצד n8n: כברירת מחדל (`idempotencyVerified: false`) **אפס retry אוטומטי**, שמירת מצב `unknown`, וחסימת retry עיוור (`409 outcome_unknown_retry_blocked`) עם אזהרה ברורה; replay מותר רק לאחר מימוש ואימות E2E של מאגר אידמפוטנטיות אטומי ב־workflow (סעיף 5.4). |
 | **XSS דרך תשובת Markdown** | סוכן מחזיר HTML/סקריפט בתשובה | שימור `react-markdown` הקיים ללא `rehype-raw`, שמירת `rel="noopener noreferrer"` בקישורים ואימות פרוטוקול (`http/https`). |
 | **זליגת מידע ישן ב־`localStorage`** | מעבר מכשיר או שאריות הודעות בדפדפן | ביטול שמירת שיחות והודעות ב־`localStorage`; `SQLite` הוא מקור האמת היחיד. |
 
 ---
 
-## 8. מפת שימור UX והכרעות פתוחות לאישור דוד לפני קוד
+## 8. מפת שימור UX והכרעות דוד מ־PR #1
 
 ### 8.1 טבלת מיפוי יכולות קיימות ב־ChatGPT Lite
 
-| יכולת קיימת במקור | קבצים רלוונטיים | סטטוס מול n8n | דרוש אישור / הכרעת דוד? |
+| יכולת קיימת במקור | קבצים רלוונטיים | סטטוס מול n8n | החלטה ב־PR #1 |
 |---|---|---|---|
-| **סרגל שיחות `Pinned / Recent`** (שינוי שם, נעיצה, מחיקה, פתיחה/סגירה, נייד) | `sidebar.tsx`, `sidebar-chat-groups.tsx`, `sidebar-chat-item.tsx`, `use-sidebar-chats.ts` | **נשמר במלואו** (מקור נתונים עובר ל־SQLite דרך `chatRepo`, ללא קיבוץ לפי סוכן) | לא (מאושר בדרישות) |
-| **כפתור `New chat` בסרגל** | `sidebar.tsx`, `use-sidebar-chats.ts`, `chat-store.ts` | **נשמר עם התאמה:** פותח שיחה חדשה בשרת עם `sessionId` חדש מול סוכן ברירת המחדל ב־allowlist | לא (מאושר בדרישות) |
-| **חלון `Persona Library` ובחירת פרסונה (`Start`)** | `persona-panel.tsx`, `chat-page-client.tsx` | **נשמר עם התאמה:** מציג סוכנים מ־`GET /api/personas`, חיפוש מקומי נשמר, `Start` יוצר שיחה חדשה עם `sessionId` חדש | לא (מאושר בדרישות) |
-| **יצירה, עריכה ומחיקה של פרסונות (`Create persona`, `Edit`, `Delete`, `PersonaModal`)** | `persona-panel.tsx`, `persona-modal.tsx`, `persona-store.ts` | **פער מול Allowlist שרת** (ראו החלטה 1 להלן) | **כן — הכרעת דוד נדרשת** |
-| **צרופות (תמונות + PDF/CSV/Excel/TXT/MD) וכפתור Paperclip + `/api/parse-pdf`** | `composer-toolbar.tsx`, `use-file-attachments.ts`, `lib/file-parser.ts`, `api/parse-pdf/route.ts` | **פער מול אינטגרציית n8n טקסטואלית ראשונית** (ראו החלטה 2 להלן) | **כן — הכרעת דוד נדרשת** |
-| **קלט קולי (מיקרופון — Web Speech API)** | `composer-toolbar.tsx`, `use-voice-recognition.ts` | **ממשיך לעבוד** (רץ בדפדפן ומזין טקסט לתיבת ההודעה). התאמה נקודתית: תמיכה ב־`he-IL` (לצד שפת הדפדפן) | לא (למעט אישור ברירת מחדל לשפת זיהוי — ראו החלטה 3) |
-| **חיפוש** (שני מנגנונים נפרדים במקור!) | `persona-panel.tsx` + `api/chat/route.ts` (`web_search_preview`) + `message-sources-view.tsx` | 1. חיפוש ב־Persona Library — **ממשיך לעבוד במלואו**. 2. `web_search_preview` של OpenAI מוחלף ב־n8n; תצוגת `Sources` ב־`Message` **נשמרת** ותוצג אם n8n יחזיר `sources` | **כן — אישור שקיפות פער** (ראו החלטה 4) |
-| **Streaming וחיוויי המתנה (`thinking` / `streaming` / `StreamingCursor`)** | `use-chat-session.ts`, `message.tsx`, `api/chat/route.ts` | **נשמר ב־UI:** מצב `thinking` פועל בזמן המתנה ל־n8n; זרימה חלקית בזמן אמת רק אם ה־workflow תומך בה (ראו החלטה 5) | **כן — אישור התנהגות** (ראו החלטה 5) |
-| **עצירת תשובה (`Stop generating`)** | `composer-toolbar.tsx`, `use-chat-session.ts`, `api/chat/route.ts` | **נשמר עם מגבלת n8n גלויה:** מבטל את בקשת ה־HTTP בצד השרת ולא שומר תשובה פגומה, אך אינו מבטיח עצירת ריצה פנימית שכבר רצה ב־n8n (ראו החלטה 6) | **כן — אישור שקיפות פער** (ראו החלטה 6) |
-| **כפתור `Clear history` בסרגל הכלים של ה־Composer** | `chat-composer.tsx`, `composer-toolbar.tsx`, `use-chat-session.ts` | **פער בידוד זיכרון מול `sessionId`** (ראו החלטה 7 להלן) | **כן — הכרעת דוד נדרשת** |
-| **כותרת שיחה אוטומטית מהודעה ראשונה** | `chat-store.ts` (`deriveConversationTitleIfNeeded`) | במקור גוזר כותרת מ־4 מילים ראשונות רק ב־`DefaultPersona`; בשאר הפרסונות נשאר שם הפרסונה בלבד | **כן — העדפת דוד** (ראו החלטה 8) |
-| **עברית ו־RTL נקודתי** | `message.tsx`, `markdown.tsx`, `composer-textarea.tsx`, `sidebar-chat-item.tsx`, `persona-panel.tsx`, `globals.css` | **התאמה נקודתית בבקרה 1:** שמירת פריסת LTR חיצונית, הוספת `dir="auto"` באזורי טקסט/קלט/כותרות, שמירת `dir="ltr"` ו־`unicode-bidi: isolate` לקוד, URL ומספרים | לא (יאומת חזותית בבקרה 1) |
-| **העתקת הודעה/קוד, ערכות נושא, Dark/Light, קישור GitHub, קיצורי מקלדת** | `header.tsx`, `message.tsx`, `markdown.tsx`, `app-store.ts` | **נשמרים במלואם** (`DeferredAnalytics` כבוי אוטומטית מחוץ ל־Vercel) | לא |
+| **סרגל שיחות `Pinned / Recent`** (שינוי שם, נעיצה, מחיקה, פתיחה/סגירה, נייד) | `sidebar.tsx`, `sidebar-chat-groups.tsx`, `sidebar-chat-item.tsx`, `use-sidebar-chats.ts` | **נשמר במלואו** (מקור נתונים עובר ל־SQLite דרך `chatRepo`, ללא קיבוץ לפי סוכן) | מאושר |
+| **כפתור `New chat` בסרגל** | `sidebar.tsx`, `use-sidebar-chats.ts`, `chat-store.ts` | **נשמר עם התאמה:** פותח שיחה חדשה בשרת עם `sessionId` חדש מול סוכן ברירת המחדל ב־allowlist | מאושר |
+| **חלון `Persona Library` ובחירת פרסונה (`Start`)** | `persona-panel.tsx`, `chat-page-client.tsx` | **נשמר עם התאמה:** מציג סוכנים מ־`GET /api/personas`, חיפוש מקומי נשמר, `Start` יוצר שיחה חדשה עם `sessionId` חדש | מאושר |
+| **יצירה, עריכה ומחיקה של פרסונות (`Create persona`, `Edit`, `Delete`, `PersonaModal`)** | `persona-panel.tsx`, `persona-modal.tsx`, `persona-store.ts` | בחירה מה־allowlist בשרת בלבד ב־MVP; ללא יצירה, עריכה, מחיקה או שינוי יעד דרך הממשק | **אושר ב־PR #1** (החלטה 1) |
+| **צרופות (תמונות + PDF/CSV/Excel/TXT/MD) וכפתור Paperclip + `/api/parse-pdf`** | `composer-toolbar.tsx`, `use-file-attachments.ts`, `lib/file-parser.ts`, `api/parse-pdf/route.ts` | הכפתור נשאר גלוי אך מושבת עם הסבר אצל סוכן שאינו תומך בקבצים; תמיכה בהמשך לפי סוכן (ו־`/api/parse-pdf` מוגן) | **אושר ב־PR #1** (החלטה 2) |
+| **קלט קולי (מיקרופון — Web Speech API)** | `composer-toolbar.tsx`, `use-voice-recognition.ts` | עובד בדפדפן בלבד עם `navigator.language` ו־fallback ל־`he-IL` | **אושר ב־PR #1** (החלטה 3) |
+| **חיפוש** (`Persona Library` + `web_search_preview` + `Sources`) | `persona-panel.tsx` + `api/chat/route.ts` + `message-sources-view.tsx` | חיפוש ב־`Persona Library` ממשיך לעבוד; `web_search_preview` עובר ל־n8n עם שמירת תצוגת `Sources` אם יוחזרו והצגה שקופה של הפער | **אושר ב־PR #1** (החלטה 7) |
+| **Streaming וחיוויי המתנה (`thinking` / `streaming` / `StreamingCursor`)** | `use-chat-session.ts`, `message.tsx`, `api/chat/route.ts` | מצב `thinking` פועל בזמן המתנה ל־n8n; זרימה חלקית בזמן אמת רק אם ה־workflow תומך בה, עם שקיפות למגבלות ה־MVP | **אושר ב־PR #1** (החלטה 7) |
+| **עצירת תשובה (`Stop generating`)** | `composer-toolbar.tsx`, `use-chat-session.ts`, `api/chat/route.ts` | מבטל את בקשת ה־HTTP בצד השרת ומסמן `aborted`, עם הצגה מדויקת של המגבלה (אינו מבטיח עצירת ריצה שכבר רצה ב־n8n) | **אושר ב־PR #1** (החלטה 7) |
+| **כפתור `Clear history` בסרגל הכלים של ה־Composer** | `chat-composer.tsx`, `composer-toolbar.tsx`, `use-chat-session.ts` | ניקוי הודעות השיחה וגם יצירת `sessionId` חדש בשרת לבידוד זיכרון | **אושר ב־PR #1** (החלטה 4) |
+| **כותרת שיחה אוטומטית מהודעה ראשונה** | `chat-store.ts` (`deriveConversationTitleIfNeeded`) | גוזר כותרת אוטומטית מההודעה הראשונה **בכל פרסונה** (כדי להבחין בין שיחות מול אותו סוכן) + שמירת שינוי שם ידני (`Rename`) | **אושר ב־PR #1** (החלטה 5) |
+| **עברית ו־RTL נקודתי** | `message.tsx`, `markdown.tsx`, `composer-textarea.tsx`, `sidebar-chat-item.tsx`, `persona-panel.tsx`, `globals.css` | **התאמה נקודתית בבקרה 1:** שמירת פריסת LTR חיצונית, הוספת `dir="auto"` באזורי טקסט/קלט/כותרות, שמירת `dir="ltr"` ו־`unicode-bidi: isolate` לקוד, URL ומספרים | מאושר (יאומת חזותית בבקרה 1) |
+| **העתקת הודעה/קוד, ערכות נושא, Dark/Light, קישור GitHub, קיצורי מקלדת** | `header.tsx`, `message.tsx`, `markdown.tsx`, `app-store.ts` | **נשמרים במלואם** (`DeferredAnalytics` כבוי אוטומטית מחוץ ל־Vercel) | מאושר |
 
-### 8.2 פירוט ההכרעות הנדרשות מדוד לפני מעבר לבקרה 1
+### 8.2 פירוט ההכרעות שאושרו על ידי דוד ב־PR #1
 
-1. **יצירה, עריכה ומחיקה של פרסונות (`PersonaPanel` / `PersonaModal`):**
-   - *הפער:* במקור המשתמש יוצר/עורך/מוחק פרסונות ב־`localStorage` (שם + system prompt). מול n8n, הפרסונות הן סוכנים מורשים מה־allowlist בשרת ואי אפשר ליצור בדפדפן סוכן חדש שמצביע ל־webhook.
-   - *חלופה א׳ (מומלצת):* להציג את `Persona Library` לקריאה ובחירה בלבד (`Start` + חיפוש), ולהסתיר את כפתורי `Create persona`, `Edit` ו־`Delete` (עם טקסט משנה ברור שהסוכנים מנוהלים בתצורת השרת).
-   - *חלופה ב׳:* להשאיר כפתור `Edit` המאפשר עריכת שם תצוגה/תיאור מקומיים בלבד (בלי לשנות ניתוב), ולהסתיר `Create` ו־`Delete`.
-   - *מחיר שינוי:* חלופה א׳ פשוטה, נקייה ומונעת בלבול; חלופה ב׳ מוסיפה טבלת override ב־SQLite.
-
-2. **צרופות (קבצים ותמונות) ו־`/api/parse-pdf`:**
-   - *הפער:* האינטגרציה הראשונית מול n8n נבדקת בטקסט, ולא כל workflow מקבל קבצים/תמונות.
-   - *חלופה א׳ (מומלצת ל־MVP):* לשמור את כפתור הצרופות גלוי אך מושבת (disabled) עם tooltip ברור (`"Attachments are not enabled for this agent yet"`) עבור סוכנים שבהם `supportsAttachments: false`, ולהפעיל בעתיד per-agent בלי שינוי UI. בנוסף, נתיב `/api/parse-pdf` נשאר מוגן ב־auth (או מוחזר `501` כשאין סוכן תומך צרופות).
-   - *חלופה ב׳:* לאפשר כבר בבקרה 3 צירוף מסמכי טקסט (`txt/md/csv/xlsx/pdf`) שחולצו לטקסט והעברתם בשדה `message.attachments` לסוכנים שמסומנים `supportsAttachments: true`, ולחסום תמונות בלבד עד תמיכת workflow.
-   - *מחיר שינוי:* חלופה א׳ שומרת על MVP ממוקד ונקי בלי הסרה שקטה; חלופה ב׳ מרחיבה את היקף בדיקות בקרה 3.
-
-3. **שפת זיהוי קול (`use-voice-recognition.ts`):**
-   - *המצב:* המיקרופון עובד בדפדפן בלבד (Web Speech API) ולכן נשאר פעיל מול n8n. כיום הוא בוחר `navigator.language || document.documentElement.lang || 'en-US'`.
-   - *המלצה:* להשאיר `navigator.language` כברירת מחדל עם fallback ל־`he-IL` (או הגדרת `he-IL` מפורשת אם הדפדפן של דוד מוגדר באנגלית אך ההכתבה בעברית). נדרש אישור קצר האם להעדיף `he-IL` קבוע או `navigator.language`.
-
-4. **חיפוש אינטרנט (`web_search_preview`) ומקורות (`Sources`):**
-   - *הפער:* ב־`api/chat/route.ts` המקורי מופעל כלי `web_search_preview` של OpenAI/Azure. מול n8n אין הפעלה של OpenAI מהאפליקציה — יכולת חיפוש רשת היא אחריות ה־workflow ב־n8n.
-   - *המלצה:* לשמר את רכיבי תצוגת המקורות (`SourcesToggle`, `SourcesList`, `InlineCitationBadge`) כך שאם סוכן n8n מחזיר `sources[]` בתשובה הם יוצגו כבמקור, וכאשר אינו מחזיר — לא מוצג פקד מיותר. אין פקד חיפוש גלוי שמוסר (החיפוש ב־`Persona Library` ממשיך לעבוד כרגיל).
-
-5. **Streaming (זרימת תשובה):**
-   - *המצב:* הדפדפן (`useChat`) ממשיך לקבל UI Message Stream מ־`/api/chat`, כך שחיווי ה־`thinking` והעיצוב נשמרים.
-   - *המלצה:* כברירת מחדל סוכני n8n יעבדו במצב Request/Response JSON (`thinking` בזמן ההמתנה -> הצגת התשובה המלאה), ועבור סוכנים שיוגדרו `supportsStreaming: true` בשרת נתמוך בהזרמת chunks בזמן אמת.
-
-6. **עצירת תשובה (`Stop generating`):**
-   - *הפער:* לחיצה על Stop מבטלת את חיבור ה־HTTP ל־`/api/chat`, והשרת מפעיל `AbortController.abort()` על הקריאה ל־n8n ומסמן את הניסיון כ־`aborted` בלי לשמור הודעת assistant חלקית/ריקה. עם זאת, ב־n8n ביטול חיבור HTTP אינו עוצר בהכרח workflow שכבר רץ ברקע.
-   - *המלצה:* לשמר את כפתור Stop עם ביטול מלא בצד הצ׳אט והשרת, ולהכיר מראש במגבלת n8n בצד השרת המרוחק.
-
-7. **כפתור `Clear history` בתוך שיחה (`ComposerToolbar`):**
-   - *הפער:* במקור `Clear history` מוחק את הודעות השיחה ומשאיר את אותו `chatId`. מול n8n, מחיקת הודעות בלי החלפת `sessionId` תגרום לזליגת זיכרון ישן מ־n8n אל שיחה שנראית ריקה!
-   - *חלופה א׳ (מומלצת):* לשמר את הכפתור, אך בעת אישור ניקוי בשרת (`POST /api/chats/:chatId/clear`) למחוק את ההודעות **וגם לסובב (rotate) ל־`session_id` חדש** ב־SQLite כדי להבטיח בידוד זיכרון מלא גם ב־n8n.
-   - *חלופה ב׳:* להשבית/להסיר בגלוי את `Clear history` ולהשתמש ב־`New chat` + מחיקת שיחה מהסרגל (בפרט לאור הרצון להימנע ממחיקות מיותרות).
-
-8. **גזירת כותרת שיחה אוטומטית (Auto-title):**
-   - *המצב:* במקור כותרת השיחה נגזרת מ־4 המילים הראשונות של ההודעה הראשונה **רק** בפרסונת ברירת המחדל, בעוד שבפרסונות אחרות הכותרת נשארת שם הפרסונה.
-   - *חלופה א׳:* לשמר במדויק את התנהגות המקור (שם הסוכן ככותרת, עם אפשרות `Rename` ידנית בסרגל).
-   - *חלופה ב׳ (מומלצת לנוחות):* לגזור כותרת ראשונית מ־4 המילים הראשונות בכל פרסונה (למשל `"[שם סוכן]: <תקציר>"` או `"<תקציר>"`), כך שקל להבחין בין שיחות מרובות מול אותו סוכן בסרגל `Pinned/Recent` (בלי לשנות את מבנה הסרגל).
-
-9. **בחירת מנגנון הזדהות ל־בקרה 2:**
-   - לאשר האם בסביבת היעד של דוד כבר קיים Reverse Proxy עם Auth (חלופה א׳ בסעיף 4) או שנדרשת שכבת התחברות יחידה באפליקציה (חלופה ב׳).
+1. **ניהול פרסונות (`PersonaPanel` / `PersonaModal`):** בחירה מתוך `allowlist` בשרת בלבד ב־MVP; ללא יצירה, עריכה, מחיקה או שינוי יעד דרך הממשק (כפתורי `Create persona`, `Edit` ו־`Delete` מוסתרים עם ציון שהסוכנים מנוהלים בתצורת השרת).
+2. **צרופות (קבצים ותמונות) ו־`/api/parse-pdf`:** כפתור הצרופות נשאר גלוי אך מושבת (`disabled`) עם הסבר ברור אצל סוכן שאינו תומך בקבצים (`supportsAttachments: false`); תמיכה בהמשך לפי סוכן. נתיב `/api/parse-pdf` נשאר מוגן ב־`requireAuth`.
+3. **שפת זיהוי קול (`use-voice-recognition.ts`):** שמירת `navigator.language` עם fallback ל־`he-IL`.
+4. **כפתור `Clear history` בתוך שיחה (`ComposerToolbar`):** ניקוי הודעות השיחה וגם יצירת `session_id` חדש בצד השרת (`POST /api/chats/:chatId/clear`) לבידוד זיכרון מלא ב־n8n.
+5. **כותרת שיחה אוטומטית:** גזירת כותרת אוטומטית מההודעה הראשונה (4 מילים ראשונות) **בכל פרסונה** — ולא רק בפרסונת ברירת המחדל — כדי להבחין בין שיחות שונות מול אותו סוכן, תוך שמירה מלאה על שינוי שם ידני (`Rename`).
+6. **מנגנון הזדהות לבקרה 2:** העדפת Reverse Proxy עם TLS ו־Auth קיים **רק אם יאומת** לפני בקרה 2 שהוא זמין בסביבת הפריסה ושגם **כל** נתיבי ה־API מוגנים; אחרת תוצג חלופה מתועדת לאישור דוד לפני בקרה 2.
+7. **חיפוש, Streaming ו־Stop:** פערי ה־MVP שמופו (העברת חיפוש רשת ל־n8n תוך שמירת `Sources`, `thinking` כברירת מחדל ו־streaming רק בתמיכת workflow, ועצירת HTTP שלא מבטיחה עצירת ריצת רקע שכבר החלה ב־n8n) מקובלים, עם הצגה מדויקת ושקופה של המגבלות בממשק ובתיעוד.
 
 ---
 
@@ -318,31 +315,35 @@ CREATE UNIQUE INDEX idx_messages_chat_client_req
 - `src/components/chat/message.tsx` — הוספת `dir="auto"` להודעות משתמש ועוזר.
 - `src/components/markdown/markdown.tsx` — תיקוני RTL נקודתיים ל־Markdown (`dir="auto"` לפסקאות/כותרות/רשימות/ציטוטים עם logical properties, ו־`dir="ltr"` + `unicode-bidi: isolate` ל־`pre`/`code`/טבלאות קוד).
 - `src/components/chat/composer/composer-textarea.tsx` — `dir="auto"` לתיבת הקלט ויישור placeholder תואם.
+- `src/components/chat/composer/composer-toolbar.tsx` — שמירת כפתור צרופות גלוי ומושבת עם הסבר מותאם לסוכן שאינו תומך בקבצים.
 - `src/components/chat/sidebar-chat-item.tsx`, `src/components/chat/sidebar-rename-dialog.tsx` — `dir="auto"` לכותרות שיחה ושינוי שם.
-- `src/app/chat/persona-panel.tsx` — `dir="auto"` לשם/תיאור פרסונה, והתאמת נתוני דמה לשתי פרסונות (והסתרת/התאמת פעולות בהתאם להכרעת דוד בבקרה 0).
+- `src/app/chat/persona-panel.tsx` — `dir="auto"` לשם/תיאור פרסונה, התאמת נתוני דמה לשתי פרסונות, והצגת `Persona Library` לקריאה ובחירה בלבד (ללא `Create`/`Edit`/`Delete`).
+- `src/store/chat-store.ts` — עדכון `deriveConversationTitleIfNeeded` כך שיגזור כותרת אוטומטית מההודעה הראשונה **בכל פרסונה** (תוך שמירת שינוי שם ידני).
+- `src/hooks/use-voice-recognition.ts` — `navigator.language` עם fallback ל־`he-IL`.
 - `src/lib/chat-utils.ts` — פרסונות דמה לבקרה 1 בלבד.
 - `src/app/globals.css` — כללי CSS נקודתיים ל־bidi (`unicode-bidi: isolate` ל־inline code, תיקון `text-start` בתוך `.markdown-body`).
 
 ### בקרה 2 — אחסון SQLite, API מדורג, Docker והזדהות
+- **שער כניסה לבקרה 2:** אימות מוקדם ש־Reverse Proxy TLS + Auth זמין בסביבת הפריסה ומגן על כל נתיבי ה־API; אחרת הצגת חלופה מפורטת לדוד לפני תחילת מימוש.
 - `Dockerfile`, `docker-compose.yml` (חדש), `.env.example`, `next.config.ts` (`serverExternalPackages: [..., 'better-sqlite3']`).
-- `src/server/db/sqlite.ts`, `src/server/db/schema.ts`, `src/server/db/chat-db.ts` (חדשים — מודולים עם `import 'server-only'`).
-- `src/server/auth/require-auth.ts`, `src/proxy.ts` (חדש — לאחר אימות תחביר Next.js 16 ב־`node_modules/next/dist/docs/`), ואם נבחרה חלופה ב׳: `src/app/login/page.tsx`, `src/app/api/auth/login/route.ts`, `src/app/api/auth/logout/route.ts`.
+- `src/server/db/sqlite.ts`, `src/server/db/schema.ts`, `src/server/db/chat-db.ts` (חדשים — מודולים עם `import 'server-only'`, כולל `messages.status` עם `'unknown'`).
+- `src/server/auth/require-auth.ts`, `src/proxy.ts` (חדש — לאחר אימות תחביר Next.js 16 ב־`node_modules/next/dist/docs/`), ואם תידרש חלופה ב׳: `src/app/login/page.tsx`, `src/app/api/auth/login/route.ts`, `src/app/api/auth/logout/route.ts`.
 - `src/app/api/health/route.ts` (חדש).
 - `src/app/api/personas/route.ts` (חדש).
-- `src/app/api/chats/route.ts`, `src/app/api/chats/[chatId]/route.ts`, `src/app/api/chats/[chatId]/messages/route.ts` (חדשים; ו־`clear/route.ts` אם נבחרה חלופה א׳ בהחלטה 7).
+- `src/app/api/chats/route.ts`, `src/app/api/chats/[chatId]/route.ts`, `src/app/api/chats/[chatId]/messages/route.ts`, `src/app/api/chats/[chatId]/clear/route.ts` (חדשים; `clear` מנקה הודעות וגם מייצר `session_id` חדש).
 - `src/app/api/parse-pdf/route.ts` — הוספת `requireAuth(req)` (והתאמה לפי החלטה 2).
 - `src/store/chat-repository.ts`, `src/store/chat-store.ts`, `src/store/persona-store.ts`, `src/lib/types.ts` — מעבר מ־`localStorage` לקריאות API מדורגות תוך שמירת כלל הגבול ש־`chatRepo` מיובא **אך ורק** מתוך `src/store/`.
 - `docs/BACKUP_RESTORE_HE.md` (חדש) — נהלי גיבוי ושחזור SQLite.
 
 ### בקרה 3 — מתאם n8n, Allowlist ובידוד הקשרים
-- `config/agents.example.json` (חדש — דוגמת תצורה עם ערכי דמה בלבד).
+- `config/agents.example.json` (חדש — דוגמת תצורה עם ערכי דמה בלבד, כולל `idempotencyVerified: false` ו־`mayMutateState: true`).
 - `src/server/n8n/agents-config.ts`, `src/server/n8n/client.ts`, `src/server/n8n/types.ts` (חדשים, `server-only`).
-- `src/app/api/chat/schema.ts`, `src/app/api/chat/route.ts` — החלפת קריאת OpenAI/Azure ב־proxy מאובטח אל n8n עם allowlist, אידמפוטנטיות (`clientRequestId`), שמירה מצטברת ב־SQLite, ו־timeout/abort.
-- `src/lib/chat-transport.ts`, `src/hooks/use-chat-session.ts`, `src/lib/errors.ts` — שליחת `chatId`, `personaId`, `clientRequestId` והודעה נוכחית בלבד; טיפול בשגיאה ו־retry ללא כפילות.
+- `src/app/api/chat/schema.ts`, `src/app/api/chat/route.ts` — החלפת קריאת OpenAI/Azure ב־proxy מאובטח אל n8n עם allowlist, שמירה מצטברת ב־SQLite, מדיניות `unknown` ללא retry אוטומטי, חסימת retry עיוור ב־`unknown`/`aborted` כש־`idempotencyVerified === false`, ואפשרות replay רק לסוכנים שעברו אימות E2E בצד ה־workflow.
+- `src/lib/chat-transport.ts`, `src/hooks/use-chat-session.ts`, `src/lib/errors.ts` — שליחת `chatId`, `personaId`, `clientRequestId` והודעה נוכחית בלבד; טיפול בשגיאות ובמצב `unknown` ללא retry אוטומטי ועם הודעה שקופה למשתמש.
 - `src/services/ai-provider.ts` — הוצאה משימוש / הסרה נקייה (אינו נדרש מול n8n).
 
 ### בקרה 4 — מוכנות לפריסה
-- `README.md` (עדכון הוראות הרצה/Docker תוך שמירת ייחוס למקור ורישיון MIT), `docs/DEPLOYMENT_CHECKLIST_HE.md` (חדש — בדיקות אבטחה, רגרסיה, RTL, הפעלה ו־rollback).
+- `README.md` (עדכון הוראות הרצה/Docker תוך שמירת ייחוס למקור ורישיון MIT), `docs/DEPLOYMENT_CHECKLIST_HE.md` (חדש — בדיקות אבטחה, רגרסיה, RTL, אימות אידמפוטנטיות/מניעת כפילות, הפעלה ו־rollback).
 
 ---
 
@@ -359,14 +360,19 @@ CREATE UNIQUE INDEX idx_messages_chat_client_req
 
 ---
 
-## 11. סיכום נקודות לאישור דוד לפני מעבר לבקרה 1
+## 11. סיכום החלטות דוד ב־PR #1 ותנאי מעבר לבקרה 1
 
-כדי שנוכל לעבור בצורה נקייה ומדויקת לבקרה 1 (ולתכנן נכון את בקרות 2–3), נבקש את הכרעתך בנקודות הבאות (בסוגריים ההמלצה שלנו):
+### החלטות מאושרות ב־PR #1
+1. **פרסונות (`אושר ב־PR #1`):** בחירה מתוך `allowlist` בשרת בלבד ב־MVP; ללא יצירה, עריכה, מחיקה או שינוי יעד דרך הממשק.
+2. **צרופות (`אושר ב־PR #1`):** הכפתור נשאר גלוי אך מושבת עם הסבר אצל סוכן שאינו תומך בקבצים; תמיכה בהמשך לפי סוכן.
+3. **מיקרופון (`אושר ב־PR #1`):** `navigator.language` עם fallback ל־`he-IL`.
+4. **`Clear history` (`אושר ב־PR #1`):** ניקוי הודעות השיחה וגם יצירת `sessionId` חדש בצד השרת.
+5. **כותרת שיחה (`אושר ב־PR #1`):** גזירת כותרת אוטומטית מההודעה הראשונה **בכל פרסונה** כדי להבחין בין שיחות מול אותו סוכן, תוך שמירה על שינוי שם ידני.
+6. **הזדהות לבקרה 2 (`אושר ב־PR #1`):** העדפת Reverse Proxy עם TLS ו־Auth קיים **רק אם יאומת** שהוא זמין בסביבת הפריסה ושגם כל נתיבי ה־API מוגנים; אחרת תוצג חלופה לאישור לפני בקרה 2.
+7. **חיפוש / זרימה / עצירה (`אושר ב־PR #1`):** פערי ה־MVP מקובלים, עם הצגה מדויקת ושקופה של המגבלות בממשק ובתיעוד.
 
-1. **ניהול פרסונות (`Create` / `Edit` / `Delete`):** חלופה א׳ — קריאה ובחירה בלבד מה־allowlist בשרת *(מומלץ)* / חלופה ב׳ — עריכת שם תצוגה בלבד.
-2. **צרופות (Paperclip) ב־MVP:** חלופה א׳ — כפתור גלוי ומושבת עם הסבר לסוכנים שלא תומכים *(מומלץ)* / חלופה ב׳ — העברת טקסט ממסמכים כבר בבקרה 3.
-3. **שפת קלט קולי (מיקרופון):** להשאיר `navigator.language` עם fallback ל־`he-IL` *(מומלץ)* / לקבע `he-IL`.
-4. **כפתור `Clear history`:** חלופה א׳ — ניקוי הודעות + יצירת `sessionId` חדש *(מומלץ)* / חלופה ב׳ — השבתת הכפתור והסתמכות על `New chat` ומחיקת שיחה.
-5. **כותרת שיחה אוטומטית:** חלופה א׳ — שימור מקור (שם הסוכן בלבד) / חלופה ב׳ — תקציר 4 מילים ראשונות בכל פרסונה *(מומלץ)*.
-6. **מנגנון הזדהות לבקרה 2:** חלופה א׳ — Reverse Proxy TLS קיים + אימות header פנימי *(מומלץ)* / חלופה ב׳ — מסך התחברות יחיד מובנה באפליקציה.
-7. **אישור שקיפות פערים:** מקובל עליך ש־`web_search_preview` מוחלף ב־n8n (עם שמירת תצוגת `Sources` אם יוחזרו), ש־Streaming פעיל כ־`thinking`->תשובה (או live אם ה־workflow תומך), וש־`Stop` מבטל בצד האפליקציה אך לא מבטיח עצירת ריצת רקע ב־n8n.
+### תיקון נדרש לסיום בקרה 0 (טופל בעדכון זה)
+- **תיקון אידמפוטנטיות, timeout ומצב לא-ידוע (סעיפים 3.1, 3.3, 5.1–5.4, 7):** הובהר במפורש ש־`X-Idempotency-Key` לבדו אינו מונע הפעלה כפולה אחרי timeout; נוסף סטטוס `unknown` ב־SQLite; נקבעה מדיניות ברירת מחדל (`idempotencyVerified: false`) ללא retry אוטומטי ועם חסימת retry עיוור במצב `unknown`/`aborted` והודעה שקופה למשתמש (בפרט לסוכנים משני מצב); ותועד החוזה המחייב למימוש מאגר אידמפוטנטיות אטומי בצד ה־workflow ב־n8n כתנאי סף (יחד עם אימות E2E בבקרה 3) לפני שניתן להבטיח או לאפשר replay בטוח.
+
+### שער יציאה מבקרה 0
+עבודה ותיאום מתבצעים ב־PR #1 בלבד. **אין להתחיל בבקרה 1, אין לכתוב קוד, אין למזג ואין לפרוס** עד לסיום הבדיקה החוזרת של שמעון ולאישור מפורש של דוד ב־PR #1.
