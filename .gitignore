@@ -41,3 +41,11 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local runtime data and backups
+/data
+/backups
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3

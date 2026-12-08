@@ -1,68 +1,114 @@
-import { coercePersona, createPersonaId, findDefaultPersonaById } from '@/lib/chat-utils'
+import { coercePersonaId, DefaultPersona, findDefaultPersonaById } from '@/lib/chat-utils'
+import { AppError } from '@/lib/errors'
 import type { Persona } from '@/lib/types'
-import type { JsonValue } from '@/types/json'
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
 
-const PERSONA_STORE_KEY = 'persona-store'
-
-function normalizeStoredPersonas(personas: Array<JsonValue | Persona>): Persona[] {
-  return personas.flatMap((p) => {
-    const coerced = coercePersona(p)
-    return coerced ? [coerced] : []
-  })
+interface ApiPersonaDto {
+  id: string
+  name: string
+  description: string
+  isDefault?: boolean
+  capabilities?: {
+    streaming?: boolean
+    attachments?: boolean
+  }
 }
 
 interface PersonaState {
   personas: Persona[]
-  savePersona: (args: { id?: Persona['id']; name: string; prompt: string }) => void
-  deletePersona: (persona: Persona) => void
+  isPersonasHydrated: boolean
+  hydratePersonas: () => Promise<void>
   getPersonaById: (id: string) => Persona | undefined
+  getDefaultPersona: () => Persona
 }
 
 // --- Selectors ---
 export const selectPersonas = (s: PersonaState) => s.personas
-export const selectSavePersona = (s: PersonaState) => s.savePersona
-export const selectDeletePersona = (s: PersonaState) => s.deletePersona
+export const selectIsPersonasHydrated = (s: PersonaState) => s.isPersonasHydrated
+export const selectHydratePersonas = (s: PersonaState) => s.hydratePersonas
 export const selectGetPersonaById = (s: PersonaState) => s.getPersonaById
+export const selectGetDefaultPersona = (s: PersonaState) => s.getDefaultPersona
 
-export const usePersonaStore = create<PersonaState>()(
-  persist(
-    (set, get) => ({
-      personas: [],
+function mapApiPersona(dto: ApiPersonaDto): Persona | undefined {
+  const id = coercePersonaId(dto.id)
+  if (!id) return undefined
 
-      savePersona: ({ id, name, prompt }) => {
-        set((state) => {
-          const nextPersonas = id
-            ? state.personas.map((persona) =>
-                persona.id === id ? { ...persona, name, prompt } : persona
-              )
-            : [...state.personas, { id: createPersonaId(), role: 'system' as const, name, prompt }]
+  return {
+    id,
+    role: 'system',
+    name: dto.name,
+    description: dto.description,
+    prompt: dto.description,
+    isDefault: Boolean(dto.isDefault),
+    supportsAttachments: Boolean(dto.capabilities?.attachments),
+    supportsStreaming: Boolean(dto.capabilities?.streaming)
+  }
+}
 
-          return { personas: nextPersonas }
+let personasHydrationPromise: Promise<void> | null = null
+
+export const usePersonaStore = create<PersonaState>()((set, get) => ({
+  personas: [],
+  isPersonasHydrated: false,
+
+  hydratePersonas: async () => {
+    if (get().isPersonasHydrated) return
+    if (personasHydrationPromise) return personasHydrationPromise
+
+    personasHydrationPromise = (async () => {
+      try {
+        const res = await fetch('/api/personas', {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store'
         })
-      },
 
-      deletePersona: (persona) => {
-        set((state) => ({
-          personas: state.personas.filter((p) => p.id !== persona.id)
-        }))
-      },
+        if (res.status === 401) {
+          if (typeof window !== 'undefined') {
+            window.location.assign('/login')
+          }
+          throw new AppError('unauthorized', 'Authentication required', 'store')
+        }
 
-      getPersonaById: (id) => {
-        const defaultMatch = findDefaultPersonaById(id)
-        if (defaultMatch) return defaultMatch
-        return get().personas.find((p) => p.id === id)
+        if (!res.ok) {
+          throw new AppError('storage_error', `Failed to load personas (${res.status})`, 'store')
+        }
+
+        const data = (await res.json()) as { personas?: ApiPersonaDto[] }
+        const loaded = Array.isArray(data.personas)
+          ? data.personas.map(mapApiPersona).filter((p): p is Persona => p !== undefined)
+          : []
+
+        set({
+          personas: loaded.length > 0 ? loaded : [DefaultPersona],
+          isPersonasHydrated: true
+        })
+      } catch (error) {
+        AppError.warn('store', 'storage_error', 'Failed to hydrate personas from server', error)
+        set({
+          personas: [DefaultPersona],
+          isPersonasHydrated: true
+        })
+      } finally {
+        personasHydrationPromise = null
       }
-    }),
-    {
-      name: PERSONA_STORE_KEY,
-      onRehydrateStorage: () => (state) => {
-        if (!state) return
+    })()
 
-        // Backfill missing IDs and normalize any legacy persona shape
-        state.personas = normalizeStoredPersonas(state.personas)
-      }
+    return personasHydrationPromise
+  },
+
+  getPersonaById: (id) => {
+    const { personas, isPersonasHydrated } = get()
+    const match = personas.find((p) => p.id === id)
+    if (match) return match
+    if (!isPersonasHydrated) {
+      return findDefaultPersonaById(id)
     }
-  )
-)
+    return undefined
+  },
+
+  getDefaultPersona: () => {
+    const { personas } = get()
+    return personas.find((p) => p.isDefault) ?? personas[0] ?? DefaultPersona
+  }
+}))

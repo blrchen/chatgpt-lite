@@ -1,7 +1,9 @@
 import { generateId } from '@/lib/id'
-import type { ChatMessage, ChatMessagePart, Persona, PersonaId } from '@/lib/types'
+import type { ChatMessage, Persona, PersonaId } from '@/lib/types'
 import { isJsonObject, readJsonString, type JsonValue } from '@/types/json'
 import type { ChatStatus } from 'ai'
+
+export { getTextFromParts } from '@/lib/chat-message-part-utils'
 
 export const EMPTY_MESSAGES: ChatMessage[] = []
 Object.freeze(EMPTY_MESSAGES)
@@ -40,25 +42,18 @@ export const DefaultPersona: Persona = {
   id: 'agent-general' as Persona['id'],
   role: 'system',
   name: 'סוכן כללי',
-  prompt: 'עוזר כללי לשאלות, סיכומים וכתיבה בעברית ובאנגלית (נתוני דמה לבקרה 1).',
-  supportsAttachments: false
+  description: 'עוזר כללי לשאלות, סיכומים וכתיבה בעברית ובאנגלית',
+  prompt: 'עוזר כללי לשאלות, סיכומים וכתיבה בעברית ובאנגלית',
+  isDefault: true,
+  supportsAttachments: false,
+  supportsStreaming: false
 }
-
-export const SecondaryMockPersona: Persona = {
-  id: 'agent-research' as Persona['id'],
-  role: 'system',
-  name: 'סוכן מחקר וסיכום',
-  prompt: 'עוזר לניתוח מסמכים, השוואות טכניות וסיכום מקורות (נתוני דמה לבקרה 1).',
-  supportsAttachments: false
-}
-
-export const DefaultPersonas: Persona[] = [DefaultPersona, SecondaryMockPersona]
 
 export function findDefaultPersonaById(id?: string | null): Persona | undefined {
-  if (!id) {
+  if (!id || id !== DefaultPersona.id) {
     return undefined
   }
-  return DefaultPersonas.find((persona) => persona.id === id)
+  return DefaultPersona
 }
 
 export function coercePersona(persona: JsonValue | Persona | undefined): Persona | undefined {
@@ -67,21 +62,17 @@ export function coercePersona(persona: JsonValue | Persona | undefined): Persona
   }
 
   const name = readJsonString(persona, 'name')
-  const prompt = readJsonString(persona, 'prompt') ?? ''
+  const description = readJsonString(persona, 'description')
+  const prompt = readJsonString(persona, 'prompt') ?? description ?? ''
   const personaId = coercePersonaId(readJsonString(persona, 'id'))
   const role: Persona['role'] = 'system'
 
-  const matchedDefault = DefaultPersonas.find(
-    (defaultPersona) =>
-      (personaId === defaultPersona.id || (!personaId && name === defaultPersona.name)) &&
-      prompt === defaultPersona.prompt
-  )
-  if (matchedDefault) {
-    return matchedDefault
+  if (personaId === DefaultPersona.id) {
+    return DefaultPersona
   }
 
   const id = personaId ?? createPersonaId()
-  return { id, role, name, prompt }
+  return { id, role, name, description, prompt }
 }
 
 export function getChatFallbackTitle(
@@ -120,36 +111,4 @@ export const preloadMarkdown = () => void import('@/components/markdown/markdown
 
 export function findLastMessageIndex(messages: ChatMessage[], role: ChatMessage['role']): number {
   return messages.findLastIndex((message) => message.role === role)
-}
-
-export function getTextFromParts(parts: ChatMessagePart[]): string {
-  const endsWithWhitespace = (value: string) => /\s$/.test(value)
-  const startsWithWhitespace = (value: string) => /^\s/.test(value)
-  let text = ''
-  let previousSegmentWasDocument = false
-
-  for (const part of parts) {
-    if (part.type === 'text') {
-      if (!part.text) continue
-      if (
-        previousSegmentWasDocument &&
-        text.length > 0 &&
-        !endsWithWhitespace(text) &&
-        !startsWithWhitespace(part.text)
-      ) {
-        text += ' '
-      }
-      text += part.text
-      previousSegmentWasDocument = false
-    } else if (part.type === 'data-document') {
-      if (!part.data.name) continue
-      if (text.length > 0 && !endsWithWhitespace(text) && !startsWithWhitespace(part.data.name)) {
-        text += ' '
-      }
-      text += part.data.name
-      previousSegmentWasDocument = true
-    }
-  }
-
-  return text
 }

@@ -40,6 +40,8 @@ export function SideBar(): React.JSX.Element {
     chatList,
     pinnedChats,
     recentChats,
+    hasMoreChats,
+    isLoadingMoreChats,
     renamingChatId,
     renameValue,
     trimmedRenameValue,
@@ -47,6 +49,7 @@ export function SideBar(): React.JSX.Element {
     handleNewChat,
     handleOpenPersonaLibrary,
     handleSelectChat,
+    handleLoadMoreChats,
     startRename,
     setRenameValue,
     cancelRename,
@@ -105,7 +108,10 @@ export function SideBar(): React.JSX.Element {
             currentChatId={currentChatId}
             pinnedChats={pinnedChats}
             recentChats={recentChats}
+            hasMoreChats={hasMoreChats}
+            isLoadingMoreChats={isLoadingMoreChats}
             onSelectChat={handleSelectChat}
+            onLoadMoreChats={handleLoadMoreChats}
             onStartRename={startRename}
             onTogglePin={handleTogglePin}
             onDeleteChat={handleDeleteChat}

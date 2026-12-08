@@ -16,6 +16,9 @@ type ChatMessagesContextValue = {
   streamStatus: ChatStreamStatus
   streamPhase: ChatStreamPhase
   error: string | null
+  hasMoreOlderMessages: boolean
+  isLoadingOlderMessages: boolean
+  onLoadOlderMessages: () => Promise<void> | void
   onDismissError: () => void
 }
 
@@ -25,7 +28,7 @@ type ChatComposerContextValue = {
   isSending: boolean
   composerError: string | null
   setComposerError: Dispatch<SetStateAction<string | null>>
-  onClear: () => void
+  onClear: () => Promise<void> | void
   onSend: (payload: ChatComposerPayload) => Promise<boolean> | boolean
   onStop: () => void
 }
@@ -35,17 +38,22 @@ type ChatSessionProviderProps = {
   streamStatus: ChatStreamStatus
   streamPhase: ChatStreamPhase
   error: string | null
+  hasMoreOlderMessages?: boolean
+  isLoadingOlderMessages?: boolean
+  onLoadOlderMessages?: () => Promise<void> | void
   onDismissError: () => void
   isChatHydrated: boolean
   hasActiveChat: boolean
   isSending: boolean
   composerError: string | null
   setComposerError: Dispatch<SetStateAction<string | null>>
-  onClear: () => void
+  onClear: () => Promise<void> | void
   onSend: (payload: ChatComposerPayload) => Promise<boolean> | boolean
   onStop: () => void
   children: ReactNode
 }
+
+const NOOP = () => {}
 
 const ChatMessagesContext = createContext<ChatMessagesContextValue | null>(null)
 const ChatComposerContext = createContext<ChatComposerContextValue | null>(null)
@@ -63,6 +71,9 @@ export function ChatSessionProvider({
   streamStatus,
   streamPhase,
   error,
+  hasMoreOlderMessages = false,
+  isLoadingOlderMessages = false,
+  onLoadOlderMessages = NOOP,
   onDismissError,
   isChatHydrated,
   hasActiveChat,
@@ -80,9 +91,21 @@ export function ChatSessionProvider({
       streamStatus,
       streamPhase,
       error,
+      hasMoreOlderMessages,
+      isLoadingOlderMessages,
+      onLoadOlderMessages,
       onDismissError
     }),
-    [messages, streamStatus, streamPhase, error, onDismissError]
+    [
+      messages,
+      streamStatus,
+      streamPhase,
+      error,
+      hasMoreOlderMessages,
+      isLoadingOlderMessages,
+      onLoadOlderMessages,
+      onDismissError
+    ]
   )
 
   const composerValue = useMemo<ChatComposerContextValue>(

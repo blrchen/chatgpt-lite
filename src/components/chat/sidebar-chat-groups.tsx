@@ -1,3 +1,4 @@
+import { AppButton } from '@/components/common/app-button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import {
   SidebarGroup,
@@ -5,7 +6,7 @@ import {
   SidebarGroupLabel,
   SidebarMenu
 } from '@/components/ui/sidebar'
-import { MessageSquare, Pin } from 'lucide-react'
+import { Loader2, MessageSquare, Pin } from 'lucide-react'
 
 import { SidebarChatItem } from './sidebar-chat-item'
 import type { SidebarChatListItem } from './use-sidebar-chats'
@@ -16,7 +17,10 @@ type SidebarChatGroupsProps = {
   currentChatId: string | undefined
   pinnedChats: SidebarChatListItem[]
   recentChats: SidebarChatListItem[]
+  hasMoreChats: boolean
+  isLoadingMoreChats: boolean
   onSelectChat: (chat: SidebarChatListItem) => void
+  onLoadMoreChats: () => void
   onStartRename: (chatId: string, currentTitle: string) => void
   onTogglePin: (chatId: string, nextPinned: boolean) => void
   onDeleteChat: (chat: SidebarChatListItem) => void
@@ -28,7 +32,10 @@ export function SidebarChatGroups({
   currentChatId,
   pinnedChats,
   recentChats,
+  hasMoreChats,
+  isLoadingMoreChats,
   onSelectChat,
+  onLoadMoreChats,
   onStartRename,
   onTogglePin,
   onDeleteChat
@@ -102,6 +109,26 @@ export function SidebarChatGroups({
                 />
               ))}
             </SidebarMenu>
+            {hasMoreChats && (
+              <div className="px-2 pt-2">
+                <AppButton
+                  size="sm"
+                  variant="ghost"
+                  disabled={isLoadingMoreChats}
+                  onClick={onLoadMoreChats}
+                  className="text-muted-foreground hover:text-foreground w-full justify-center rounded-lg text-xs"
+                >
+                  {isLoadingMoreChats ? (
+                    <>
+                      <Loader2 className="mr-1.5 size-3.5 animate-spin" aria-hidden="true" />
+                      <span>Loading more…</span>
+                    </>
+                  ) : (
+                    <span>Load more chats</span>
+                  )}
+                </AppButton>
+              </div>
+            )}
           </SidebarGroupContent>
         </SidebarGroup>
       )}

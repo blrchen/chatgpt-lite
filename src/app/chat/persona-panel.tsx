@@ -1,25 +1,33 @@
 'use client'
 
-import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { AppButton, AppIconButton } from '@/components/common/app-button'
 import { ButtonWithTooltip } from '@/components/common/button-with-tooltip'
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { DefaultPersonas } from '@/lib/chat-utils'
 import type { Persona } from '@/lib/types'
 import { isMobileViewport } from '@/lib/viewport'
+import {
+  selectHydratePersonas,
+  selectIsPersonasHydrated,
+  selectPersonas,
+  usePersonaStore
+} from '@/store/persona-store'
 import { selectClosePersonaPanel, usePersonaUiStore } from '@/store/persona-ui-store'
 import { MessageSquarePlus, Search, X } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 
 type PersonaPanelProps = {
-  onStartChat: (persona: Persona) => void
+  onStartChat: (persona: Persona) => void | Promise<void>
 }
 
 export default function PersonaPanel({ onStartChat }: PersonaPanelProps): React.JSX.Element {
   const closePersonaPanel = usePersonaUiStore(selectClosePersonaPanel)
+  const personas = usePersonaStore(selectPersonas)
+  const isPersonasHydrated = usePersonaStore(selectIsPersonasHydrated)
+  const hydratePersonas = usePersonaStore(selectHydratePersonas)
 
   const [searchText, setSearchText] = useState('')
   const deferredSearchText = useDeferredValue(searchText)
@@ -27,11 +35,17 @@ export default function PersonaPanel({ onStartChat }: PersonaPanelProps): React.
   const searchInputRef = useRef<HTMLInputElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
 
+  useEffect(() => {
+    if (!isPersonasHydrated) {
+      void hydratePersonas()
+    }
+  }, [hydratePersonas, isPersonasHydrated])
+
   const filteredPersonas = useMemo(() => {
     const keyword = deferredSearchText.toLowerCase()
 
     if (!keyword) {
-      return DefaultPersonas
+      return personas
     }
 
     const matchesSearch = (persona: Persona): boolean => {
@@ -40,8 +54,8 @@ export default function PersonaPanel({ onStartChat }: PersonaPanelProps): React.
       return nameMatch || promptMatch
     }
 
-    return DefaultPersonas.filter(matchesSearch)
-  }, [deferredSearchText])
+    return personas.filter(matchesSearch)
+  }, [deferredSearchText, personas])
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
@@ -111,7 +125,7 @@ export default function PersonaPanel({ onStartChat }: PersonaPanelProps): React.
                 ref={searchInputRef}
                 dir="auto"
                 className="border-border/50 bg-card/50 focus:border-primary/40 focus:bg-card placeholder:text-muted-foreground h-11 rounded-xl pl-10 shadow-sm transition-colors duration-200 focus:shadow-md"
-                placeholder="Search by name or prompt…"
+                placeholder="Search by name or description…"
                 inputMode="search"
                 enterKeyHint="search"
                 autoComplete="off"
@@ -162,7 +176,7 @@ export default function PersonaPanel({ onStartChat }: PersonaPanelProps): React.
                       dir="auto"
                       className="text-muted-foreground line-clamp-2 text-start text-sm text-pretty"
                     >
-                      {persona.prompt || 'No prompt defined'}
+                      {persona.prompt || 'No description defined'}
                     </p>
                   </div>
                   <div className="flex w-full flex-col gap-2 sm:w-auto sm:shrink-0 sm:flex-row sm:items-center sm:gap-2">

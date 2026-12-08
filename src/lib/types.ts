@@ -33,6 +33,8 @@ type BaseChatMessage = Omit<
 
 export type ChatMessage = BaseChatMessage & {
   createdAt?: Date
+  seq?: number
+  status?: 'pending' | 'completed' | 'failed' | 'unknown' | 'aborted'
 }
 
 declare const personaIdBrand: unique symbol
@@ -42,12 +44,16 @@ export interface Persona {
   id: PersonaId
   role: 'system'
   name?: string
+  description?: string
   prompt: string
+  isDefault?: boolean
   supportsAttachments?: boolean
+  supportsStreaming?: boolean
 }
 
 export interface Chat {
   id: string
+  sessionId?: string
   createdAt: string
   updatedAt: string
   title: string

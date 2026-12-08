@@ -29,13 +29,14 @@ WORKDIR /app
 
 RUN apk add --no-cache \
     libc6-compat \
+    sqlite \
     pixman cairo pango freetype harfbuzz fontconfig \
     libjpeg-turbo giflib libpng
 
 RUN addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 nextjs && \
-    mkdir .next && \
-    chown nextjs:nodejs .next
+    mkdir -p .next /data && \
+    chown nextjs:nodejs .next /data
 
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
