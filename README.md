@@ -2,7 +2,7 @@
 
 Self-hosted, single-user chat frontend for n8n webhook agents, built on top of [`blrchen/chatgpt-lite`](https://github.com/blrchen/chatgpt-lite).
 
-> **Deployment status:** Preparation & verification only (Checkpoint 4). Do not expose to the public internet without a TLS reverse proxy and explicit owner approval.
+> **Deployment status:** Preparation & readiness verification only (Checkpoint 4 — **NOT** a merge or deployment approval). Do not deploy, merge, connect to live n8n, or replace the existing site without separate explicit owner approval. Actual server deployment and operations are owned by Shimon (`@dzisu`) after separate owner approval; see [`docs/DEPLOYMENT_CHECKLIST_HE.md`](./docs/DEPLOYMENT_CHECKLIST_HE.md) for the responsibility split and Sign-Off checklist.
 
 ## Key Capabilities
 
@@ -28,7 +28,7 @@ docker compose up -d app
 curl -fsS http://127.0.0.1:3000/api/health
 ```
 
-> **Security Warning:** `docker-compose.yml` binds `127.0.0.1:3000:3000` only. Never expose port `3000` directly on `0.0.0.0` to the internet; always terminate TLS and enforce proxy headers (`X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Host`) in a reverse proxy.
+> **Security Warning:** `docker-compose.yml` binds `127.0.0.1:3000:3000` only. Never expose port `3000` directly on `0.0.0.0` to the internet. For deployment, the site uses a dual-layer model: the internal `AUTH_MODE=local` login remains active (Phase 1 single-user, no multi-user or chat UX changes), protected externally by **Cloudflare Access** restricted to the owner's authorized email (never stored in the repo), covering **all** routes including `/api/*` with zero direct origin bypass, alongside TLS and proper proxy headers (`Host`/`X-Forwarded-Host`, `X-Real-IP`, `X-Forwarded-For`). See [`docs/DEPLOYMENT_CHECKLIST_HE.md`](./docs/DEPLOYMENT_CHECKLIST_HE.md) for full details and Sign-Off criteria.
 
 ## Local Development
 
