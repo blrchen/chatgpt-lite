@@ -1,0 +1,36 @@
+[
+  {
+    "id": "agent-general",
+    "name": "סוכן כללי",
+    "description": "עוזר כללי לשאלות, סיכומים וכתיבה בעברית ובאנגלית",
+    "isDefault": true,
+    "webhookUrl": "https://n8n.example.internal/webhook/dummy-general",
+    "authHeaderName": "X-Webhook-Secret",
+    "authTokenEnv": "N8N_SECRET_AGENT_GENERAL",
+    "timeoutMs": 60000,
+    "supportsStreaming": false,
+    "supportsAttachments": false,
+    "idempotencyVerified": false,
+    "mayMutateState": true,
+    "contextPolicy": {
+      "mode": "none"
+    }
+  },
+  {
+    "id": "agent-research",
+    "name": "סוכן מחקר וסיכום",
+    "description": "עוזר לניתוח מסמכים, השוואות טכניות וסיכום מקורות",
+    "isDefault": false,
+    "webhookUrl": "https://n8n.example.internal/webhook/dummy-research",
+    "authHeaderName": "X-Webhook-Secret",
+    "authTokenEnv": "N8N_SECRET_AGENT_RESEARCH",
+    "timeoutMs": 60000,
+    "supportsStreaming": false,
+    "supportsAttachments": false,
+    "idempotencyVerified": false,
+    "mayMutateState": true,
+    "contextPolicy": {
+      "mode": "none"
+    }
+  }
+]

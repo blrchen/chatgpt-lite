@@ -2,7 +2,11 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { AppError } from '@/lib/errors'
 import { requireAuth } from '@/server/auth/require-auth'
 import { createChat, listChatsPage } from '@/server/db/chat-db'
-import { getAllowedPersonaById, getDefaultPersona } from '@/server/personas/allowlist'
+import {
+  getAllowedPersonaById,
+  getAllowedPersonasResult,
+  getDefaultPersona
+} from '@/server/personas/allowlist'
 import { z } from 'zod'
 
 export const runtime = 'nodejs'
@@ -49,6 +53,14 @@ export async function POST(req: NextRequest): Promise<Response> {
   const parsed = createChatSchema.safeParse(payload)
   if (!parsed.success) {
     return new AppError('invalid_request', 'Invalid create chat request').toResponse()
+  }
+
+  const allowlistResult = getAllowedPersonasResult()
+  if (!allowlistResult.ok) {
+    return new AppError(
+      'n8n_not_configured',
+      'Server agents configuration is not ready'
+    ).toResponse()
   }
 
   const requestedPersonaId = parsed.data.personaId

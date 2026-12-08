@@ -27,7 +27,9 @@ export function ChatStreamError({
         <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
         <AlertDescription className="text-foreground">
           <div className="flex min-w-0 items-start gap-2">
-            <span className="min-w-0 flex-1 break-words">{error}</span>
+            <span dir="auto" className="min-w-0 flex-1 text-start break-words">
+              {error}
+            </span>
             {onDismissError ? (
               <AppIconButton
                 type="button"

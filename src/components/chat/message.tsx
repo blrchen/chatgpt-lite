@@ -67,7 +67,22 @@ function StreamingCursor(): React.JSX.Element {
   )
 }
 
+function getUserMessageStatusNote(status: ChatMessage['status']): string | null {
+  switch (status) {
+    case 'unknown':
+      return 'תוצאת הבקשה אינה ידועה — ייתכן שהסוכן עדיין רץ או שהפעולה כבר הושלמה ב-n8n (לא בוצע ניסיון חוזר אוטומטי).'
+    case 'aborted':
+      return 'ההמתנה הופסקה — ייתכן שריצת הסוכן עדיין פעילה ב-n8n.'
+    case 'failed':
+      return 'השליחה נכשלה לפני עיבוד ב-n8n.'
+    default:
+      return null
+  }
+}
+
 function UserMessage({ message }: MessageProps): React.JSX.Element {
+  const statusNote = getUserMessageStatusNote(message.status)
+
   return (
     <div className="flex w-full justify-end">
       <div className="flex max-w-[92%] min-w-0 flex-col items-end md:max-w-[88%]">
@@ -76,6 +91,14 @@ function UserMessage({ message }: MessageProps): React.JSX.Element {
             {renderUserParts(message.parts)}
           </div>
         </div>
+        {statusNote ? (
+          <p
+            dir="auto"
+            className="text-muted-foreground mt-1 px-1 text-start text-xs leading-relaxed"
+          >
+            {statusNote}
+          </p>
+        ) : null}
       </div>
     </div>
   )

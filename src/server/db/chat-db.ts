@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
-import type { SQLOutputValue } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import type { ChatMessagePart } from '@/lib/types'
+import type { AgentContextPolicy, N8nContextMessage } from '@/server/n8n/types'
 
 import { getAllowedPersonaById } from '../personas/allowlist'
 import { getDb, withTransaction } from './sqlite'
@@ -30,6 +31,7 @@ export interface ServerMessage {
   parts: ChatMessagePart[]
   textContent: string
   clientRequestId: string | null
+  replyToMessageId: string | null
   status: MessageStatus
   createdAt: string
 }
@@ -107,6 +109,7 @@ function mapMessageRow(row: Record<string, SQLOutputValue>): ServerMessage {
     parts: parsePartsJson(asString(row.parts_json, '[]')),
     textContent: asString(row.text_content),
     clientRequestId: typeof row.client_request_id === 'string' ? row.client_request_id : null,
+    replyToMessageId: typeof row.reply_to_message_id === 'string' ? row.reply_to_message_id : null,
     status,
     createdAt: asString(row.created_at)
   }
@@ -349,7 +352,7 @@ export function listMessagesPage(
     beforeSeq !== undefined
       ? db
           .prepare(
-            `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, status, created_at
+            `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, reply_to_message_id, status, created_at
              FROM messages
              WHERE chat_id = ? AND seq < ?
              ORDER BY seq DESC
@@ -358,7 +361,7 @@ export function listMessagesPage(
           .all(chatId, beforeSeq, limit + 1)
       : db
           .prepare(
-            `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, status, created_at
+            `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, reply_to_message_id, status, created_at
              FROM messages
              WHERE chat_id = ?
              ORDER BY seq DESC
@@ -378,20 +381,19 @@ export function listMessagesPage(
   }
 }
 
-export function getNextAssistantMessage(
+export function getAssistantReplyForUserMessage(
   chatId: string,
-  afterSeq: number
+  userMessageId: string
 ): ServerMessage | undefined {
   const db = getDb()
   const row = db
     .prepare(
-      `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, status, created_at
+      `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, reply_to_message_id, status, created_at
        FROM messages
-       WHERE chat_id = ? AND seq > ? AND role = 'assistant'
-       ORDER BY seq ASC
+       WHERE chat_id = ? AND reply_to_message_id = ? AND role = 'assistant'
        LIMIT 1`
     )
-    .get(chatId, afterSeq)
+    .get(chatId, userMessageId)
 
   return row ? mapMessageRow(row) : undefined
 }
@@ -426,7 +428,7 @@ export function appendMessage(
     if (clientRequestId) {
       const existingRow = db
         .prepare(
-          `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, status, created_at
+          `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, reply_to_message_id, status, created_at
            FROM messages
            WHERE chat_id = ? AND client_request_id = ?`
         )
@@ -489,6 +491,7 @@ export function appendMessage(
         parts: input.parts,
         textContent: input.textContent,
         clientRequestId,
+        replyToMessageId: null,
         status,
         createdAt: now
       },
@@ -499,5 +502,389 @@ export function appendMessage(
       },
       deduplicated: false
     }
+  })
+}
+
+function loadContextMessagesInTx(
+  db: DatabaseSync,
+  chatId: string,
+  policy: AgentContextPolicy,
+  beforeSeq?: number
+): N8nContextMessage[] {
+  if (policy.mode !== 'recent_turns') {
+    return []
+  }
+
+  const maxMessages = policy.maxTurns * 2
+  const rows =
+    typeof beforeSeq === 'number'
+      ? db
+          .prepare(
+            `SELECT role, text_content
+             FROM messages
+             WHERE chat_id = ? AND seq < ? AND status = 'completed'
+             ORDER BY seq DESC
+             LIMIT ?`
+          )
+          .all(chatId, beforeSeq, maxMessages)
+      : db
+          .prepare(
+            `SELECT role, text_content
+             FROM messages
+             WHERE chat_id = ? AND status = 'completed'
+             ORDER BY seq DESC
+             LIMIT ?`
+          )
+          .all(chatId, maxMessages)
+
+  const selected: N8nContextMessage[] = []
+  let totalChars = 0
+
+  for (const row of rows) {
+    const rawRole = asString(row.role)
+    const role: 'user' | 'assistant' = rawRole === 'assistant' ? 'assistant' : 'user'
+    const text = asString(row.text_content).trim()
+    if (!text) continue
+
+    if (totalChars + text.length > policy.maxChars) {
+      break
+    }
+
+    selected.unshift({ role, text })
+    totalChars += text.length
+  }
+
+  return selected
+}
+
+export type BeginChatTurnResult =
+  | { kind: 'not_found' }
+  | { kind: 'persona_mismatch' }
+  | { kind: 'in_progress' }
+  | { kind: 'blocked_unknown'; status: 'unknown' | 'aborted' }
+  | {
+      kind: 'replay_saved'
+      chat: ServerChat
+      userMessage: ServerMessage
+      assistantMessage: ServerMessage
+    }
+  | {
+      kind: 'proceed'
+      chat: ServerChat
+      userMessage: ServerMessage
+      contextMessages: N8nContextMessage[]
+      reusedUserMessage: boolean
+    }
+
+export function beginChatTurn(input: {
+  chatId: string
+  expectedPersonaId?: string
+  clientRequestId: string
+  parts: ChatMessagePart[]
+  textContent: string
+  idempotencyVerified: boolean
+  contextPolicy: AgentContextPolicy
+}): BeginChatTurnResult {
+  return withTransaction((db) => {
+    const chatRow = db
+      .prepare(
+        `SELECT id, persona_id, session_id, title, pinned, created_at, updated_at
+         FROM chats
+         WHERE id = ?`
+      )
+      .get(input.chatId)
+
+    if (!chatRow) {
+      return { kind: 'not_found' }
+    }
+
+    const chat = mapChatRow(chatRow)
+    if (input.expectedPersonaId && input.expectedPersonaId !== chat.personaId) {
+      return { kind: 'persona_mismatch' }
+    }
+
+    const clientRequestId = input.clientRequestId.trim()
+    const existingRow = db
+      .prepare(
+        `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, reply_to_message_id, status, created_at
+         FROM messages
+         WHERE chat_id = ? AND client_request_id = ?`
+      )
+      .get(input.chatId, clientRequestId)
+
+    if (existingRow) {
+      const existing = mapMessageRow(existingRow)
+      if (existing.role !== 'user') {
+        return { kind: 'blocked_unknown', status: 'unknown' }
+      }
+
+      if (existing.status === 'completed') {
+        const assistantRow = db
+          .prepare(
+            `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, reply_to_message_id, status, created_at
+             FROM messages
+             WHERE chat_id = ? AND reply_to_message_id = ? AND role = 'assistant'
+             LIMIT 1`
+          )
+          .get(input.chatId, existing.id)
+
+        if (assistantRow) {
+          return {
+            kind: 'replay_saved',
+            chat,
+            userMessage: existing,
+            assistantMessage: mapMessageRow(assistantRow)
+          }
+        }
+
+        return { kind: 'blocked_unknown', status: 'unknown' }
+      }
+
+      if (existing.status === 'pending') {
+        return { kind: 'in_progress' }
+      }
+
+      if (existing.status === 'unknown' || existing.status === 'aborted') {
+        if (!input.idempotencyVerified) {
+          return { kind: 'blocked_unknown', status: existing.status }
+        }
+      }
+
+      const existingLinkedAssistant = db
+        .prepare(
+          `SELECT id
+           FROM messages
+           WHERE chat_id = ? AND reply_to_message_id = ? AND role = 'assistant'
+           LIMIT 1`
+        )
+        .get(input.chatId, existing.id)
+
+      if (existingLinkedAssistant) {
+        return { kind: 'blocked_unknown', status: 'unknown' }
+      }
+
+      // Either 'failed' (confirmed pre-execution failure) or 'unknown'/'aborted' with idempotencyVerified === true
+      const now = new Date().toISOString()
+      db.prepare(
+        `UPDATE messages SET status = 'pending' WHERE id = ? AND chat_id = ? AND role = 'user'`
+      ).run(existing.id, input.chatId)
+      db.prepare(`UPDATE chats SET updated_at = ? WHERE id = ?`).run(now, input.chatId)
+
+      const contextMessages = loadContextMessagesInTx(
+        db,
+        input.chatId,
+        input.contextPolicy,
+        existing.seq
+      )
+
+      return {
+        kind: 'proceed',
+        chat: { ...chat, updatedAt: now },
+        userMessage: { ...existing, status: 'pending' },
+        contextMessages,
+        reusedUserMessage: true
+      }
+    }
+
+    const contextMessages = loadContextMessagesInTx(db, input.chatId, input.contextPolicy)
+
+    const maxSeqRow = db
+      .prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM messages WHERE chat_id = ?')
+      .get(input.chatId)
+    const currentMaxSeq = Number(maxSeqRow?.max_seq ?? 0)
+    const nextSeq = currentMaxSeq + 1
+    const messageId = crypto.randomUUID()
+    const now = new Date().toISOString()
+    const partsJson = JSON.stringify(input.parts)
+
+    db.prepare(
+      `INSERT INTO messages (id, chat_id, seq, role, parts_json, text_content, client_request_id, status, created_at)
+       VALUES (?, ?, ?, 'user', ?, ?, ?, 'pending', ?)`
+    ).run(messageId, input.chatId, nextSeq, partsJson, input.textContent, clientRequestId, now)
+
+    let nextTitle = chat.title
+    if (currentMaxSeq === 0) {
+      const derived = deriveTitleFromText(input.textContent)
+      if (derived) {
+        nextTitle = derived
+      }
+    }
+
+    db.prepare(
+      `UPDATE chats
+       SET title = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(nextTitle, now, input.chatId)
+
+    return {
+      kind: 'proceed',
+      chat: {
+        ...chat,
+        title: nextTitle,
+        updatedAt: now
+      },
+      userMessage: {
+        id: messageId,
+        chatId: input.chatId,
+        seq: nextSeq,
+        role: 'user',
+        parts: input.parts,
+        textContent: input.textContent,
+        clientRequestId,
+        replyToMessageId: null,
+        status: 'pending',
+        createdAt: now
+      },
+      contextMessages,
+      reusedUserMessage: false
+    }
+  })
+}
+
+export type CompleteChatTurnResult =
+  | { committed: false; reason: 'session_changed' }
+  | { committed: false; reason: 'already_completed'; assistantMessage?: ServerMessage }
+  | { committed: false; reason: 'not_pending' }
+  | { committed: true; assistantMessage: ServerMessage; chat: ServerChat }
+
+export function completeChatTurnIfSessionMatches(input: {
+  chatId: string
+  expectedSessionId: string
+  userMessageId: string
+  assistantParts: ChatMessagePart[]
+  assistantTextContent: string
+}): CompleteChatTurnResult {
+  return withTransaction((db) => {
+    const chatRow = db
+      .prepare(
+        `SELECT id, persona_id, session_id, title, pinned, created_at, updated_at
+         FROM chats
+         WHERE id = ?`
+      )
+      .get(input.chatId)
+
+    if (!chatRow) {
+      return { committed: false, reason: 'session_changed' }
+    }
+
+    const chat = mapChatRow(chatRow)
+    if (chat.sessionId !== input.expectedSessionId) {
+      return { committed: false, reason: 'session_changed' }
+    }
+
+    const userRow = db
+      .prepare('SELECT id, role, status FROM messages WHERE id = ? AND chat_id = ?')
+      .get(input.userMessageId, input.chatId)
+
+    if (!userRow || asString(userRow.role) !== 'user') {
+      return { committed: false, reason: 'session_changed' }
+    }
+
+    const existingAssistantRow = db
+      .prepare(
+        `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, reply_to_message_id, status, created_at
+         FROM messages
+         WHERE chat_id = ? AND reply_to_message_id = ? AND role = 'assistant'
+         LIMIT 1`
+      )
+      .get(input.chatId, input.userMessageId)
+
+    const userStatus = asString(userRow.status)
+    if (existingAssistantRow || userStatus === 'completed') {
+      return {
+        committed: false,
+        reason: 'already_completed',
+        ...(existingAssistantRow ? { assistantMessage: mapMessageRow(existingAssistantRow) } : {})
+      }
+    }
+
+    if (userStatus !== 'pending') {
+      return { committed: false, reason: 'not_pending' }
+    }
+
+    const now = new Date().toISOString()
+    const updateResult = db
+      .prepare(
+        `UPDATE messages
+         SET status = 'completed'
+         WHERE id = ? AND chat_id = ? AND role = 'user' AND status = 'pending'`
+      )
+      .run(input.userMessageId, input.chatId)
+
+    if (Number(updateResult.changes) !== 1) {
+      return { committed: false, reason: 'not_pending' }
+    }
+
+    const maxSeqRow = db
+      .prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM messages WHERE chat_id = ?')
+      .get(input.chatId)
+    const nextSeq = Number(maxSeqRow?.max_seq ?? 0) + 1
+    const assistantId = crypto.randomUUID()
+    const partsJson = JSON.stringify(input.assistantParts)
+
+    db.prepare(
+      `INSERT INTO messages (
+         id, chat_id, seq, role, parts_json, text_content,
+         client_request_id, reply_to_message_id, status, created_at
+       )
+       VALUES (?, ?, ?, 'assistant', ?, ?, NULL, ?, 'completed', ?)`
+    ).run(
+      assistantId,
+      input.chatId,
+      nextSeq,
+      partsJson,
+      input.assistantTextContent,
+      input.userMessageId,
+      now
+    )
+
+    db.prepare(`UPDATE chats SET updated_at = ? WHERE id = ?`).run(now, input.chatId)
+
+    return {
+      committed: true,
+      assistantMessage: {
+        id: assistantId,
+        chatId: input.chatId,
+        seq: nextSeq,
+        role: 'assistant',
+        parts: input.assistantParts,
+        textContent: input.assistantTextContent,
+        clientRequestId: null,
+        replyToMessageId: input.userMessageId,
+        status: 'completed',
+        createdAt: now
+      },
+      chat: {
+        ...chat,
+        updatedAt: now
+      }
+    }
+  })
+}
+
+export function updateUserMessageStatusIfSessionMatches(input: {
+  chatId: string
+  expectedSessionId: string
+  userMessageId: string
+  status: 'failed' | 'unknown' | 'aborted'
+}): boolean {
+  return withTransaction((db) => {
+    const chatRow = db
+      .prepare('SELECT session_id FROM chats WHERE id = ?')
+      .get(input.chatId)
+
+    if (!chatRow || asString(chatRow.session_id) !== input.expectedSessionId) {
+      return false
+    }
+
+    const result = db
+      .prepare(
+        `UPDATE messages
+         SET status = ?
+         WHERE id = ? AND chat_id = ? AND role = 'user' AND status = 'pending'`
+      )
+      .run(input.status, input.userMessageId, input.chatId)
+
+    return Number(result.changes) > 0
   })
 }

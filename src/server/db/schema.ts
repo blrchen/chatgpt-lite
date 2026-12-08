@@ -21,10 +21,11 @@ CREATE TABLE IF NOT EXISTS messages (
   role              TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
   parts_json        TEXT NOT NULL,
   text_content      TEXT NOT NULL DEFAULT '',
-  client_request_id TEXT,
-  status            TEXT NOT NULL DEFAULT 'completed'
-                    CHECK (status IN ('pending', 'completed', 'failed', 'unknown', 'aborted')),
-  created_at        TEXT NOT NULL,
+  client_request_id   TEXT,
+  reply_to_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+  status              TEXT NOT NULL DEFAULT 'completed'
+                      CHECK (status IN ('pending', 'completed', 'failed', 'unknown', 'aborted')),
+  created_at          TEXT NOT NULL,
   UNIQUE (chat_id, seq)
 );
 
@@ -38,4 +39,19 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_chat_client_req
 
 export function initSchema(db: DatabaseSync): void {
   db.exec(SCHEMA_SQL)
+
+  const columns = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name?: unknown }>
+  const hasReplyToMessageId = columns.some((col) => col.name === 'reply_to_message_id')
+  if (!hasReplyToMessageId) {
+    db.exec(`
+      ALTER TABLE messages
+        ADD COLUMN reply_to_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL;
+    `)
+  }
+
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_chat_reply_to
+      ON messages (chat_id, reply_to_message_id)
+      WHERE reply_to_message_id IS NOT NULL;
+  `)
 }

@@ -283,6 +283,9 @@ export function useChatSession(chatId: string): UseChatSessionReturn {
   const [transport] = useState(() => createChatTransport(chatId))
   const [initialMessages] = useState(() => getMessagesForChat(chatId))
   const initialRevisionRef = useRef(messagesRevision)
+  const isSubmittingRef = useRef(false)
+  const sessionEpochRef = useRef(0)
+  const activeRequestEpochRef = useRef(0)
 
   const resetToolCallPhase = useCallback(() => {
     setHasPendingToolCall(false)
@@ -305,8 +308,13 @@ export function useChatSession(chatId: string): UseChatSessionReturn {
   const handleFinish = useCallback(
     ({ messages: finalMessages, isAbort }: { messages: ChatMessage[]; isAbort: boolean }) => {
       resetToolCallPhase()
+      if (activeRequestEpochRef.current !== sessionEpochRef.current) {
+        return
+      }
       if (isAbort) {
-        return commitTrimmedMessages(finalMessages)
+        const trimmed = commitTrimmedMessages(finalMessages)
+        void useChatStore.getState().syncMessagesFromServer(chatId)
+        return trimmed
       }
 
       commitMessages(finalMessages)
@@ -319,8 +327,9 @@ export function useChatSession(chatId: string): UseChatSessionReturn {
     (err: Error) => {
       resetToolCallPhase()
       console.error(err)
+      void useChatStore.getState().syncMessagesFromServer(chatId)
     },
-    [resetToolCallPhase]
+    [chatId, resetToolCallPhase]
   )
 
   const handleToolCall = useCallback(() => {
@@ -440,20 +449,30 @@ export function useChatSession(chatId: string): UseChatSessionReturn {
   }, [resetToolCallPhase, stop])
 
   const handleSend = useCallback(
-    (payload: ChatComposerPayload) => {
-      return sendUserMessage({
-        chatId,
-        payload,
-        prepareSend,
-        sendMessage,
-        setComposerError,
-        resetToolCallPhase
-      })
+    async (payload: ChatComposerPayload) => {
+      if (isSubmittingRef.current) {
+        return false
+      }
+      isSubmittingRef.current = true
+      activeRequestEpochRef.current = sessionEpochRef.current
+      try {
+        return await sendUserMessage({
+          chatId,
+          payload,
+          prepareSend,
+          sendMessage,
+          setComposerError,
+          resetToolCallPhase
+        })
+      } finally {
+        isSubmittingRef.current = false
+      }
     },
     [chatId, prepareSend, resetToolCallPhase, sendMessage, setComposerError]
   )
 
   const handleStop = useCallback(() => {
+    isSubmittingRef.current = false
     stopStream()
     setMessages(commitTrimmedMessages)
   }, [commitTrimmedMessages, setMessages, stopStream])
@@ -461,6 +480,8 @@ export function useChatSession(chatId: string): UseChatSessionReturn {
   const handleClearMessages = useCallback(async () => {
     if (isLoading) return
 
+    sessionEpochRef.current += 1
+    isSubmittingRef.current = false
     stopStream()
     const cleared = await useChatStore.getState().clearChatHistory(chatId)
     if (cleared) {
