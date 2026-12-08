@@ -72,7 +72,7 @@ function UserMessage({ message }: MessageProps): React.JSX.Element {
     <div className="flex w-full justify-end">
       <div className="flex max-w-[92%] min-w-0 flex-col items-end md:max-w-[88%]">
         <div className="bg-secondary text-secondary-foreground max-w-full rounded-2xl rounded-br-md px-4 py-3 break-words">
-          <div className="text-base leading-relaxed whitespace-pre-wrap">
+          <div dir="auto" className="text-start text-base leading-relaxed whitespace-pre-wrap">
             {renderUserParts(message.parts)}
           </div>
         </div>
@@ -128,7 +128,7 @@ function AssistantMessageBody({
   }
 
   return (
-    <div className="text-foreground relative max-w-full break-words">
+    <div className="text-foreground relative w-full max-w-full break-words">
       <div className="text-base leading-relaxed">{bodyContent}</div>
       {showCursor && <StreamingCursor />}
     </div>

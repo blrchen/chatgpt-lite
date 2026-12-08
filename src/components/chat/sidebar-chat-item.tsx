@@ -66,14 +66,20 @@ export const SidebarChatItem = memo(function SidebarChatItem({
     <SidebarMenuItem className="[contain-intrinsic-size:auto_44px] [content-visibility:auto]">
       <ButtonWithTooltip
         placement="right"
-        label={<p className="text-pretty break-words">{chatTitle}</p>}
+        label={
+          <p dir="auto" className="text-start text-pretty break-words">
+            {chatTitle}
+          </p>
+        }
       >
         <SidebarMenuButton
           isActive={isActive}
           onClick={handleSelect}
           className={cn('h-11 pr-10 md:h-9', !isActive && 'hover:bg-sidebar-accent/50')}
         >
-          <span className="truncate">{chatTitle}</span>
+          <span dir="auto" className="truncate">
+            {chatTitle}
+          </span>
         </SidebarMenuButton>
       </ButtonWithTooltip>
       <DropdownMenu>

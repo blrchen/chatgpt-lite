@@ -1,4 +1,4 @@
-import { coercePersona, createPersonaId, DefaultPersona } from '@/lib/chat-utils'
+import { coercePersona, createPersonaId, findDefaultPersonaById } from '@/lib/chat-utils'
 import type { Persona } from '@/lib/types'
 import type { JsonValue } from '@/types/json'
 import { create } from 'zustand'
@@ -50,10 +50,9 @@ export const usePersonaStore = create<PersonaState>()(
       },
 
       getPersonaById: (id) => {
-        const found = get().personas.find((p) => p.id === id)
-        if (found) return found
-        if (id === DefaultPersona.id) return DefaultPersona
-        return undefined
+        const defaultMatch = findDefaultPersonaById(id)
+        if (defaultMatch) return defaultMatch
+        return get().personas.find((p) => p.id === id)
       }
     }),
     {

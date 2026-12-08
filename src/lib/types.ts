@@ -43,6 +43,7 @@ export interface Persona {
   role: 'system'
   name?: string
   prompt: string
+  supportsAttachments?: boolean
 }
 
 export interface Chat {

@@ -58,6 +58,7 @@ export function ComposerTextarea({
           <Textarea
             ref={textAreaRef}
             rows={1}
+            dir="auto"
             data-composer-textarea="true"
             className={cn(
               TEXTAREA_CLASS_NAME,
@@ -89,7 +90,10 @@ export function ComposerTextarea({
         </span>
       )}
       {interimTranscript ? (
-        <span className="text-foreground pointer-events-none absolute top-2 left-4 text-base leading-relaxed">
+        <span
+          dir="auto"
+          className="text-foreground pointer-events-none absolute inset-x-4 top-2 text-start text-base leading-relaxed"
+        >
           {message}
           <span
             className={cn('motion-reduce:animate-none', isVoiceButtonInView && 'animate-pulse')}

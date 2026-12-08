@@ -282,45 +282,72 @@ export interface MarkdownProps {
 
 const STATIC_COMPONENTS: Components = {
   h1: ({ children }: { children?: React.ReactNode }) => (
-    <h1 className="mt-8 mb-3 scroll-mt-24 text-[1.625rem] font-semibold tracking-tight text-balance first:mt-0">
+    <h1
+      dir="auto"
+      className="mt-8 mb-3 scroll-mt-24 text-start text-[1.625rem] font-semibold tracking-tight text-balance first:mt-0"
+    >
       {children}
     </h1>
   ),
   h2: ({ children }: { children?: React.ReactNode }) => (
-    <h2 className="mt-7 mb-3 scroll-mt-24 text-[1.375rem] font-semibold tracking-tight text-balance first:mt-0">
+    <h2
+      dir="auto"
+      className="mt-7 mb-3 scroll-mt-24 text-start text-[1.375rem] font-semibold tracking-tight text-balance first:mt-0"
+    >
       {children}
     </h2>
   ),
   h3: ({ children }: { children?: React.ReactNode }) => (
-    <h3 className="mt-6 mb-2.5 scroll-mt-24 text-[1.125rem] font-semibold tracking-tight text-balance first:mt-0">
+    <h3
+      dir="auto"
+      className="mt-6 mb-2.5 scroll-mt-24 text-start text-[1.125rem] font-semibold tracking-tight text-balance first:mt-0"
+    >
       {children}
     </h3>
   ),
   h4: ({ children }: { children?: React.ReactNode }) => (
-    <h4 className="mt-5 mb-2 scroll-mt-24 text-base font-semibold tracking-tight text-balance first:mt-0">
+    <h4
+      dir="auto"
+      className="mt-5 mb-2 scroll-mt-24 text-start text-base font-semibold tracking-tight text-balance first:mt-0"
+    >
       {children}
     </h4>
   ),
   p: ({ children }: { children?: React.ReactNode }) => (
-    <p className="mb-4 leading-7 text-pretty last:mb-0">{children}</p>
+    <p dir="auto" className="mb-4 text-start leading-7 text-pretty last:mb-0">
+      {children}
+    </p>
   ),
   ul: ({ children }: { children?: React.ReactNode }) => (
-    <ul className="marker:text-muted-foreground mb-4 list-disc pl-6 leading-7 [&>li+li]:mt-1.5">
+    <ul
+      dir="auto"
+      className="marker:text-muted-foreground mb-4 list-disc ps-6 leading-7 [&>li+li]:mt-1.5"
+    >
       {children}
     </ul>
   ),
   ol: ({ children }: { children?: React.ReactNode }) => (
-    <ol className="marker:text-muted-foreground mb-4 list-decimal pl-6 leading-7 [&>li+li]:mt-1.5">
+    <ol
+      dir="auto"
+      className="marker:text-muted-foreground mb-4 list-decimal ps-6 leading-7 [&>li+li]:mt-1.5"
+    >
       {children}
     </ol>
   ),
-  li: ({ children }: { children?: React.ReactNode }) => <li className="pl-1">{children}</li>,
+  li: ({ children }: { children?: React.ReactNode }) => (
+    <li dir="auto" className="ps-1 text-start">
+      {children}
+    </li>
+  ),
   strong: ({ children }: { children?: React.ReactNode }) => (
     <strong className="font-semibold">{children}</strong>
   ),
   em: ({ children }: { children?: React.ReactNode }) => <em className="italic">{children}</em>,
   blockquote: ({ children }: { children?: React.ReactNode }) => (
-    <blockquote className="text-muted-foreground border-border my-4 border-l-2 pl-4 leading-7">
+    <blockquote
+      dir="auto"
+      className="text-muted-foreground border-border my-4 border-s-2 ps-4 text-start leading-7"
+    >
       {children}
     </blockquote>
   ),
@@ -328,10 +355,17 @@ const STATIC_COMPONENTS: Components = {
   code: ({ className, children }: { className?: string; children?: React.ReactNode }) => {
     const isBlock = className?.includes('language-') || className?.includes('hljs')
     if (isBlock) {
-      return <code className={cn('text-[13px] leading-6', className)}>{children}</code>
+      return (
+        <code dir="ltr" className={cn('text-[13px] leading-6', className)}>
+          {children}
+        </code>
+      )
     }
     return (
-      <code className="bg-muted/60 text-foreground border-border/50 rounded-md border px-1.5 py-[0.15rem] font-mono text-[0.85em]">
+      <code
+        dir="ltr"
+        className="bg-muted/60 text-foreground border-border/50 rounded-md border px-1.5 py-[0.15rem] font-mono text-[0.85em] [unicode-bidi:isolate]"
+      >
         {children}
       </code>
     )
@@ -339,7 +373,10 @@ const STATIC_COMPONENTS: Components = {
   pre: ({ children }: { children?: React.ReactNode }) => {
     const language = extractLanguage(children)
     return (
-      <div className="bg-muted/70 border-border/60 my-4 overflow-hidden rounded-xl border shadow-xs">
+      <div
+        dir="ltr"
+        className="bg-muted/70 border-border/60 my-4 overflow-hidden rounded-xl border text-left shadow-xs"
+      >
         {language && (
           <div className="border-border/60 bg-muted/80 flex items-center justify-between border-b px-3.5 py-2.5">
             <div className="text-muted-foreground/90 flex items-center gap-1.5 text-[11px] tracking-wide uppercase select-none">
@@ -354,14 +391,18 @@ const STATIC_COMPONENTS: Components = {
               <CodeBlockCopyButton>{children}</CodeBlockCopyButton>
             </div>
           )}
-          <pre className="overflow-x-auto p-4 text-[13px] leading-6">{children}</pre>
+          <pre dir="ltr" className="overflow-x-auto p-4 text-left text-[13px] leading-6">
+            {children}
+          </pre>
         </div>
       </div>
     )
   },
   table: ({ children }: { children?: React.ReactNode }) => (
     <div className="border-border/70 my-4 overflow-x-auto rounded-xl border shadow-xs">
-      <table className="w-full border-collapse text-sm">{children}</table>
+      <table dir="auto" className="w-full border-collapse text-sm">
+        {children}
+      </table>
     </div>
   ),
   thead: ({ children }: { children?: React.ReactNode }) => (
@@ -372,12 +413,18 @@ const STATIC_COMPONENTS: Components = {
     <tr className="border-border border-b last:border-b-0">{children}</tr>
   ),
   th: ({ children }: { children?: React.ReactNode }) => (
-    <th className="text-foreground px-3.5 py-2.5 text-left text-sm font-semibold whitespace-nowrap tabular-nums">
+    <th
+      dir="auto"
+      className="text-foreground px-3.5 py-2.5 text-start text-sm font-semibold whitespace-nowrap tabular-nums"
+    >
       {children}
     </th>
   ),
   td: ({ children }: { children?: React.ReactNode }) => (
-    <td className="text-foreground px-3.5 py-2.5 align-top text-sm leading-6 tabular-nums">
+    <td
+      dir="auto"
+      className="text-foreground px-3.5 py-2.5 text-start align-top text-sm leading-6 tabular-nums"
+    >
       {children}
     </td>
   ),
@@ -393,10 +440,11 @@ function createMarkdownComponents(
       const linkChildren = disablePreviewForLinkedImages(children)
       const link = (
         <a
+          dir="auto"
           href={href}
           target="_blank"
           rel="noopener noreferrer"
-          className="text-primary decoration-primary/60 hover:decoration-primary focus-visible:ring-ring/50 focus-visible:ring-offset-background rounded-sm underline underline-offset-2 hover:decoration-2 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
+          className="text-primary decoration-primary/60 hover:decoration-primary focus-visible:ring-ring/50 focus-visible:ring-offset-background rounded-sm underline underline-offset-2 [unicode-bidi:isolate] hover:decoration-2 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
         >
           {linkChildren}
         </a>
