@@ -1,68 +1,65 @@
 import type { NextRequest } from 'next/server'
+import { withTransaction } from '@/server/db/sqlite'
 
 if (typeof window !== 'undefined') {
   throw new Error('src/server/auth/rate-limit.ts must only run on the server')
 }
 
-interface RateBucket {
-  failures: number
-  resetAt: number
-}
-
 const WINDOW_MS = 15 * 60 * 1000
 const MAX_PER_IP_FAILURES = 5
-const MAX_GLOBAL_FAILURES = 10
-const GLOBAL_KEY = '__global__'
+const MAX_STORED_BUCKETS = 5000
+const IP_CHAR_PATTERN = /^[0-9a-f:.]{1,64}$/
 
-const globalForRateLimit = globalThis as typeof globalThis & {
-  __n8nLoginRateBuckets?: Map<string, RateBucket>
-}
+function normalizeClientIp(raw: string | undefined): string | null {
+  if (!raw) return null
+  let value = raw.trim().toLowerCase()
+  if (!value) return null
 
-function getBuckets(): Map<string, RateBucket> {
-  if (!globalForRateLimit.__n8nLoginRateBuckets) {
-    globalForRateLimit.__n8nLoginRateBuckets = new Map<string, RateBucket>()
-  }
-  return globalForRateLimit.__n8nLoginRateBuckets
-}
-
-function pruneExpired(buckets: Map<string, RateBucket>, now: number): void {
-  if (buckets.size < 256) return
-  for (const [key, bucket] of buckets.entries()) {
-    if (bucket.resetAt <= now) {
-      buckets.delete(key)
+  if (value.startsWith('[')) {
+    const closingBracket = value.indexOf(']')
+    if (closingBracket <= 1) return null
+    const afterBracket = value.slice(closingBracket + 1)
+    if (afterBracket && !/^:\d{1,5}$/.test(afterBracket)) {
+      return null
+    }
+    value = value.slice(1, closingBracket)
+  } else {
+    const firstColon = value.indexOf(':')
+    const lastColon = value.lastIndexOf(':')
+    if (firstColon !== -1 && firstColon === lastColon) {
+      // Single colon indicates IPv4:port; keep IPv6 addresses with multiple colons intact.
+      const portPart = value.slice(firstColon + 1)
+      if (!/^\d{1,5}$/.test(portPart)) return null
+      value = value.slice(0, firstColon)
     }
   }
-}
 
-function getActiveBucket(
-  buckets: Map<string, RateBucket>,
-  key: string,
-  now: number
-): RateBucket | undefined {
-  const existing = buckets.get(key)
-  if (!existing) return undefined
-  if (existing.resetAt <= now) {
-    buckets.delete(key)
-    return undefined
+  if (!IP_CHAR_PATTERN.test(value)) {
+    return null
   }
-  return existing
-}
-
-function incrementBucket(buckets: Map<string, RateBucket>, key: string, now: number): void {
-  const active = getActiveBucket(buckets, key, now)
-  if (!active) {
-    buckets.set(key, { failures: 1, resetAt: now + WINDOW_MS })
-    return
-  }
-  active.failures += 1
+  return value
 }
 
 export function extractClientRateKey(req: NextRequest): string {
-  const realIp = req.headers.get('x-real-ip')?.trim()
-  if (realIp) return `ip:${realIp}`
+  const realIp = normalizeClientIp(req.headers.get('x-real-ip') ?? undefined)
+  if (realIp) {
+    return `ip:${realIp}`
+  }
 
-  const forwardedFor = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
-  if (forwardedFor) return `ip:${forwardedFor}`
+  const forwardedHeader = req.headers.get('x-forwarded-for')
+  if (forwardedHeader) {
+    const hops = forwardedHeader
+      .split(',')
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0)
+
+    for (let i = hops.length - 1; i >= 0; i -= 1) {
+      const normalized = normalizeClientIp(hops[i])
+      if (normalized) {
+        return `ip:${normalized}`
+      }
+    }
+  }
 
   return 'ip:direct'
 }
@@ -71,33 +68,78 @@ export function checkLoginRateLimit(
   key: string
 ): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
   const now = Date.now()
-  const buckets = getBuckets()
-  pruneExpired(buckets, now)
 
-  const ipBucket = getActiveBucket(buckets, key, now)
-  const globalBucket = getActiveBucket(buckets, GLOBAL_KEY, now)
+  return withTransaction((db) => {
+    const row = db
+      .prepare('SELECT failures, reset_at FROM login_rate_limits WHERE rate_key = ?')
+      .get(key) as { failures?: unknown; reset_at?: unknown } | undefined
 
-  const ipBlocked = ipBucket !== undefined && ipBucket.failures >= MAX_PER_IP_FAILURES
-  const globalBlocked = globalBucket !== undefined && globalBucket.failures >= MAX_GLOBAL_FAILURES
+    if (!row) {
+      return { allowed: true }
+    }
 
-  if (!ipBlocked && !globalBlocked) {
+    const failures = Number(row.failures ?? 0)
+    const resetAt = Number(row.reset_at ?? 0)
+
+    if (!Number.isFinite(resetAt) || resetAt <= now) {
+      db.prepare('DELETE FROM login_rate_limits WHERE rate_key = ?').run(key)
+      return { allowed: true }
+    }
+
+    if (failures >= MAX_PER_IP_FAILURES) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((resetAt - now) / 1000))
+      return { allowed: false, retryAfterSeconds }
+    }
+
     return { allowed: true }
-  }
-
-  const resetAt = Math.max(ipBlocked ? ipBucket.resetAt : 0, globalBlocked ? globalBucket.resetAt : 0)
-  const retryAfterSeconds = Math.max(1, Math.ceil((resetAt - now) / 1000))
-  return { allowed: false, retryAfterSeconds }
+  })
 }
 
 export function recordLoginFailure(key: string): void {
   const now = Date.now()
-  const buckets = getBuckets()
-  incrementBucket(buckets, key, now)
-  incrementBucket(buckets, GLOBAL_KEY, now)
+
+  withTransaction((db) => {
+    db.prepare('DELETE FROM login_rate_limits WHERE reset_at <= ?').run(now)
+
+    const existing = db
+      .prepare('SELECT reset_at FROM login_rate_limits WHERE rate_key = ?')
+      .get(key) as { reset_at?: unknown } | undefined
+
+    const existingResetAt = existing ? Number(existing.reset_at ?? 0) : 0
+    if (!existing || !Number.isFinite(existingResetAt) || existingResetAt <= now) {
+      db.prepare(
+        `INSERT OR REPLACE INTO login_rate_limits (rate_key, failures, reset_at, updated_at)
+         VALUES (?, 1, ?, ?)`
+      ).run(key, now + WINDOW_MS, now)
+    } else {
+      db.prepare(
+        `UPDATE login_rate_limits
+         SET failures = failures + 1, updated_at = ?
+         WHERE rate_key = ?`
+      ).run(now, key)
+    }
+
+    const countRow = db.prepare('SELECT COUNT(*) AS count FROM login_rate_limits').get() as
+      | { count?: unknown }
+      | undefined
+    const totalCount = Number(countRow?.count ?? 0)
+    if (totalCount > MAX_STORED_BUCKETS) {
+      const overflow = totalCount - MAX_STORED_BUCKETS
+      db.prepare(
+        `DELETE FROM login_rate_limits
+         WHERE rate_key IN (
+           SELECT rate_key FROM login_rate_limits
+           WHERE rate_key != ?
+           ORDER BY updated_at ASC
+           LIMIT ?
+         )`
+      ).run(key, overflow)
+    }
+  })
 }
 
 export function resetLoginRateLimit(key: string): void {
-  const buckets = getBuckets()
-  buckets.delete(key)
-  buckets.delete(GLOBAL_KEY)
+  withTransaction((db) => {
+    db.prepare('DELETE FROM login_rate_limits WHERE rate_key = ?').run(key)
+  })
 }

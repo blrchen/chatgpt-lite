@@ -4,4 +4,16 @@
 .next
 Dockerfile
 README.md
+README.zh-CN.md
 node_modules
+data
+backups
+docs
+config/agents.json
+config/*.local.json
+scripts/mock-n8n-webhook.mjs
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+*.tsbuildinfo

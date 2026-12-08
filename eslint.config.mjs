@@ -12,8 +12,9 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
-    // Shadcn UI components (auto-generated)
+    // Shadcn UI components & hooks (auto-generated; protected by AGENTS.md)
     "src/components/ui/**",
+    "src/hooks/use-mobile.ts",
   ]),
   {
     rules: {

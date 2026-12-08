@@ -22,7 +22,8 @@ docker compose exec -T app rm -f "/tmp/${BACKUP_FILE}"
 ### אימות תקינות הגיבוי (Integrity Check)
 
 ```bash
-docker compose run --rm --no-deps -u 0:0 -T -v "$(pwd)/backups:/backups:ro" app \
+chmod 644 "./backups/${BACKUP_FILE}"
+docker compose run --rm --no-deps -T -v "$(pwd)/backups:/backups:ro" app \
   sqlite3 -readonly "file:/backups/${BACKUP_FILE}?immutable=1" "PRAGMA integrity_check;"
 ```
 
@@ -35,24 +36,24 @@ ok
 
 ## 2. שחזור מגיבוי (Restore)
 
-השחזור מתבצע אך ורק כאשר שירות האפליקציה עצור, תוך ניקוי קובצי `-wal` ו־`-shm` ישנים ושמירת בעלות `1001:1001` (`nextjs:nodejs`).
+השחזור מתבצע אך ורק כאשר שירות האפליקציה עצור, תוך ניקוי קובצי `-wal` ו־`-shm` ישנים. הקונטיינר רץ עם `cap_drop: ALL` ותחת משתמש `nextjs` (`1001`) שהוא הבעלים של `/data`, ולכן מריצים את השחזור כמשתמש הקונטיינר הרגיל (ללא `-u 0:0`):
 
 ```bash
 BACKUP_FILE="chat-YYYYMMDD-HHMMSS.sqlite"
+chmod 644 "./backups/${BACKUP_FILE}"
 
 # 1. אימות קובץ הגיבוי לפני השחזור
-docker compose run --rm --no-deps -u 0:0 -T -v "$(pwd)/backups:/backups:ro" app \
+docker compose run --rm --no-deps -T -v "$(pwd)/backups:/backups:ro" app \
   sqlite3 -readonly "file:/backups/${BACKUP_FILE}?immutable=1" "PRAGMA integrity_check;"
 
 # 2. עצירת האפליקציה
 docker compose stop app
 
-# 3. החלפת קובץ המסד, ניקוי WAL/SHM ישנים וקביעת הרשאות 1001:1001
-docker compose run --rm --no-deps -u 0:0 -T \
+# 3. החלפת קובץ המסד וניקוי WAL/SHM ישנים כבעלים (UID 1001)
+docker compose run --rm --no-deps -T \
   -v "$(pwd)/backups:/backups:ro" app sh -c "
     rm -f /data/chat.sqlite-wal /data/chat.sqlite-shm &&
     cp '/backups/${BACKUP_FILE}' /data/chat.sqlite &&
-    chown 1001:1001 /data/chat.sqlite &&
     chmod 640 /data/chat.sqlite
   "
 

@@ -1,0 +1,197 @@
+# מדריך מוכנות לפריסה, הפעלה, גיבוי ו-Rollback (בקרה 4)
+
+> **הודעת שער מחייבת:** מסמך זה הוא נוהל מוכנות לפריסה במסגרת בקרה 4 בלבד. **אין לפרוס לייצור, אין להחליף את האתר הקיים ואין לחבר לסוכן n8n חי/ייצורי** ללא אישור מפורש ונפרד מבעל המוצר (דוד).
+
+---
+
+## 1. דרישות קדם והקשחת מארח
+
+- Docker Engine + Docker Compose v2.
+- שרת Reverse Proxy עם TLS/HTTPS תקף (כגון Caddy או Nginx).
+- **חוק ברזל ברשת:**
+  - קונטיינר האפליקציה מאזין על `127.0.0.1:${APP_PORT:-3000}:3000` בלבד.
+  - לעולם אין לחשוף את פורט `3000` ישירות ל-`0.0.0.0` או לאינטרנט ללא TLS.
+  - הקונטיינר רץ תחת משתמש לא-רוט `nextjs` (`UID/GID 1001`), עם `no-new-privileges:true` ו-`cap_drop: [ALL]`.
+
+---
+
+## 2. הגדרת Reverse Proxy (Caddy / Nginx) וכותרות חובה
+
+האפליקציה מסתמכת על כותרות הפרוקסי עבור שני מנגנוני אבטחה קריטיים:
+1. **הגבלת ניסיונות כניסה לפי IP (`src/server/auth/rate-limit.ts`):** השרת בודק תחילה `X-Real-IP`, ואחריו את הכתובת הימנית ביותר ב-`X-Forwarded-For`. לכן חובה שהפרוקסי **ידרוס** את `X-Real-IP` לכתובת הלקוח האמיתית (`$remote_addr` / `{remote_host}`) כדי שגורם חיצוני לא יוכל לזייף כותרות ולעקוף נעילה.
+2. **הגנת CSRF (`verifySameOrigin`):** השרת משווה את `Origin`/`Referer` מול `X-Forwarded-Host` (או `Host`).
+
+### דוגמת Caddy (`Caddyfile`)
+
+```caddyfile
+chat.example.com {
+  encode zstd gzip
+
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+  }
+
+  reverse_proxy 127.0.0.1:3000 {
+    header_up X-Real-IP {remote_host}
+    header_up X-Forwarded-Host {host}
+    header_up X-Forwarded-Proto {scheme}
+    flush_interval -1
+  }
+}
+```
+
+### דוגמת Nginx
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name chat.example.com;
+
+    # ssl_certificate / ssl_certificate_key ...
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    client_max_body_size 25m;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+        # נדרש עבור SSE/streaming וזמני תגובה ארוכים של n8n (>= timeoutMs)
+        proxy_buffering off;
+        proxy_read_timeout 320s;
+        proxy_send_timeout 320s;
+    }
+}
+```
+
+---
+
+## 3. הקמת סודות ותצורה מחוץ ל-Git
+
+1. **הכנת קובץ `.env` (בתיקיית הריצה, לעולם לא בקומיט):**
+   ```bash
+   cp .env.example .env
+   chmod 600 .env
+   ```
+2. **הפקת ערכי אבטחה:**
+   - סיסמה חזקה לבעלים:
+     ```bash
+     node scripts/hash-password.mjs
+     ```
+     יש להעתיק את הפלט (`scrypt:<saltHex>:<hashHex>`) אל `APP_AUTH_PASSWORD_HASH` ב-`.env`.
+   - מפתח חתימת סשן (`32+` תווים):
+     ```bash
+     openssl rand -base64 32
+     ```
+     יש להעתיק אל `APP_SESSION_SECRET`.
+3. **וידוא דגלי ייצור ב-`.env`:**
+   - `AUTH_MODE=local`
+   - `APP_COOKIE_SECURE=true` (חובה מאחורי HTTPS/TLS; `false` מותר אך ורק בבדיקת localhost מבודדת).
+   - `N8N_ALLOW_INSECURE_HTTP_WEBHOOKS=false` (חובה בייצור — מתיר כתובות `https://` בלבד).
+4. **הכנת קובץ סוכנים `/config/agents.json` (מחוץ ל-Git):**
+   - להעתיק את `config/agents.example.json` אל נתיב מאובטח מחוץ לריפו (או `./config/agents.json` המוחרג ב-`.gitignore` וב-`.dockerignore`, עם הרשאות `chmod 640`).
+   - להסיר הערה משורת ה-mount ב-`docker-compose.yml`:
+     `- ./config/agents.json:/config/agents.json:ro`
+   - להזין שמות משתני סביבה ב-`authTokenEnv` ולמלא את ערכי הסוד האמיתיים ב-`.env`.
+   - **מדיניות אידמפוטנטיות מחייבת:** להשאיר `"idempotencyVerified": false` בכל סוכן אמת עד לבדיקת E2E מלאה על workflow שאינו ייצורי.
+
+---
+
+## 4. נוהל הפעלה ושדרוג בטוח (Startup & Upgrade)
+
+### הפעלה ראשונית עם תגית גרסה קבועה (Pinned Tag)
+
+```bash
+# בניית תדמית נקייה ותיוגה לגרסת שחרור
+docker build --no-cache -t n8n-agent-chat-lite:v1.0.0 .
+
+# הפעלה
+docker compose up -d app
+docker compose ps
+```
+
+### בדיקות Smoke מיידיות לאחר הפעלה
+
+```bash
+# 1. בריאות השרת ו-SQLite
+curl -fsS http://127.0.0.1:3000/api/health
+# צפוי: {"status":"ok"}
+
+# 2. אימות Fail-Closed / חסימת גישה לא מאומתת
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:3000/api/chats
+# צפוי: 401 (ולעולם לא 200)
+
+# 3. בדיקת כותרות אבטחה
+curl -sI http://127.0.0.1:3000/login | grep -iE "x-frame-options|x-content-type-options|referrer-policy|x-powered-by"
+
+# 4. בדיקת ניקיון לוגים (וידוא שאין סיסמאות, cookies, כתובות webhook או תוכן שיחות)
+docker compose logs --tail=100 app
+```
+
+### לפני כל שדרוג עתידי
+
+1. **חובה לבצע גיבוי WAL-Safe ואימות שלמות** לפני משיכת קוד או בנייה מחדש (ראו [`docs/BACKUP_RESTORE_HE.md`](./BACKUP_RESTORE_HE.md)).
+2. לתייג את התדמית היציבה הקודמת (למשל `n8n-agent-chat-lite:prev`) לפני החלפת התדמית החדשה.
+
+---
+
+## 5. גיבוי ושחזור
+
+ראו נוהל מלא ומאומת ב-[`docs/BACKUP_RESTORE_HE.md`](./BACKUP_RESTORE_HE.md):
+- גיבוי חם תוך כדי ריצה באמצעות `sqlite3 /data/chat.sqlite ".backup ..."` בלבד (לעולם לא `cp` גולמי בזמן עבודה).
+- אימות כל גיבוי באמצעות `PRAGMA integrity_check;` (`ok`).
+- שמירת עותקי גיבוי מוצפנים או בסביבה מוגנת עם גישה לבעלים בלבד.
+
+---
+
+## 6. נוהל Rollback (חזרה לגרסה קודמת)
+
+במקרה של תקלה לאחר שדרוג, יש לפעול לפי הסדר הבא:
+
+1. **עצירת השירות החדש:**
+   ```bash
+   docker compose stop app
+   ```
+2. **שחזור בסיס הנתונים מגיבוי הטרום-שדרוג** (בפרט אם הגרסה החדשה ביצעה שינוי סכמה שאינו תואם לאחור):
+   ```bash
+   BACKUP_FILE="chat-pre-upgrade-YYYYMMDD-HHMMSS.sqlite"
+   chmod 644 "./backups/${BACKUP_FILE}"
+
+   # אימות הגיבוי לפני שחזור
+   docker compose run --rm --no-deps -T -v "$(pwd)/backups:/backups:ro" app \
+     sqlite3 -readonly "file:/backups/${BACKUP_FILE}?immutable=1" "PRAGMA integrity_check;"
+
+   # החלפה בטוחה וניקוי קובצי WAL/SHM ישנים כבעלים (UID 1001, תואם cap_drop: ALL)
+   docker compose run --rm --no-deps -T \
+     -v "$(pwd)/backups:/backups:ro" app sh -c "
+       rm -f /data/chat.sqlite-wal /data/chat.sqlite-shm &&
+       cp '/backups/${BACKUP_FILE}' /data/chat.sqlite &&
+       chmod 640 /data/chat.sqlite
+     "
+   ```
+3. **חזרה לקומיט / תדמית Docker הקודמת:**
+   - לחזור לקומיט היציב הקודם או לשנות את תגית התדמית ב-`docker-compose.yml` לתגית היציבה הקודמת (למשל `n8n-agent-chat-lite:prev`), או לבנות מחדש מהקומיט הקודם.
+4. **הפעלה מחדש ואימות:**
+   ```bash
+   docker compose up -d app
+   curl -fsS http://127.0.0.1:3000/api/health
+   docker compose logs --tail=50 app
+   ```
+5. **שימור יישום ישן (Coexistence):** היישום הקיים וה-workflows הקיימים נשארים ללא שינוי ובנפרד עד שדוד יאשר במפורש מעבר (cutover). במקרה הצורך ניתן להפנות את ה-Reverse Proxy חזרה ליישום הישן בתוך שניות.
+
+---
+
+## 7. רשימת תיוג לפני אישור Cutover (Sign-Off)
+
+- [ ] אושר על ידי בעל המוצר (דוד) ב-GitHub PR.
+- [ ] Reverse Proxy עם TLS תקף + HSTS + דריסת `X-Real-IP` + `proxy_buffering off` פעיל ומאומת.
+- [ ] `.env` מוגדר עם `APP_COOKIE_SECURE=true`, `N8N_ALLOW_INSECURE_HTTP_WEBHOOKS=false`, סיסמת scrypt חזקה ו-`APP_SESSION_SECRET` אקראי.
+- [ ] `config/agents.json` מורכב ב-`:ro` מחוץ ל-Git, ומופנה לסוכני בדיקה/ייעוד מאושרים בלבד (עם `idempotencyVerified: false` עד הוכחת אידמפוטנטיות בצד n8n).
+- [ ] גיבוי WAL-safe + שחזור נבדקו על מארח היעד, והוגדר תזמון גיבוי אוטומטי.
+- [ ] הוחלט כיצד לטפל בפער `xlsx` (השבתת צרופות `supportsAttachments: false` עבור סוכנים שלא צריכים קבצים, או החלפת ספריית Excel בעתיד לפני פתיחת צרופות).
