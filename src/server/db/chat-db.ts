@@ -31,6 +31,7 @@ export interface ServerMessage {
   parts: ChatMessagePart[]
   textContent: string
   clientRequestId: string | null
+  replyToMessageId: string | null
   status: MessageStatus
   createdAt: string
 }
@@ -108,6 +109,7 @@ function mapMessageRow(row: Record<string, SQLOutputValue>): ServerMessage {
     parts: parsePartsJson(asString(row.parts_json, '[]')),
     textContent: asString(row.text_content),
     clientRequestId: typeof row.client_request_id === 'string' ? row.client_request_id : null,
+    replyToMessageId: typeof row.reply_to_message_id === 'string' ? row.reply_to_message_id : null,
     status,
     createdAt: asString(row.created_at)
   }
@@ -350,7 +352,7 @@ export function listMessagesPage(
     beforeSeq !== undefined
       ? db
           .prepare(
-            `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, status, created_at
+            `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, reply_to_message_id, status, created_at
              FROM messages
              WHERE chat_id = ? AND seq < ?
              ORDER BY seq DESC
@@ -359,7 +361,7 @@ export function listMessagesPage(
           .all(chatId, beforeSeq, limit + 1)
       : db
           .prepare(
-            `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, status, created_at
+            `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, reply_to_message_id, status, created_at
              FROM messages
              WHERE chat_id = ?
              ORDER BY seq DESC
@@ -379,20 +381,19 @@ export function listMessagesPage(
   }
 }
 
-export function getNextAssistantMessage(
+export function getAssistantReplyForUserMessage(
   chatId: string,
-  afterSeq: number
+  userMessageId: string
 ): ServerMessage | undefined {
   const db = getDb()
   const row = db
     .prepare(
-      `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, status, created_at
+      `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, reply_to_message_id, status, created_at
        FROM messages
-       WHERE chat_id = ? AND seq > ? AND role = 'assistant'
-       ORDER BY seq ASC
+       WHERE chat_id = ? AND reply_to_message_id = ? AND role = 'assistant'
        LIMIT 1`
     )
-    .get(chatId, afterSeq)
+    .get(chatId, userMessageId)
 
   return row ? mapMessageRow(row) : undefined
 }
@@ -427,7 +428,7 @@ export function appendMessage(
     if (clientRequestId) {
       const existingRow = db
         .prepare(
-          `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, status, created_at
+          `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, reply_to_message_id, status, created_at
            FROM messages
            WHERE chat_id = ? AND client_request_id = ?`
         )
@@ -490,6 +491,7 @@ export function appendMessage(
         parts: input.parts,
         textContent: input.textContent,
         clientRequestId,
+        replyToMessageId: null,
         status,
         createdAt: now
       },
@@ -604,7 +606,7 @@ export function beginChatTurn(input: {
     const clientRequestId = input.clientRequestId.trim()
     const existingRow = db
       .prepare(
-        `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, status, created_at
+        `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, reply_to_message_id, status, created_at
          FROM messages
          WHERE chat_id = ? AND client_request_id = ?`
       )
@@ -612,17 +614,19 @@ export function beginChatTurn(input: {
 
     if (existingRow) {
       const existing = mapMessageRow(existingRow)
+      if (existing.role !== 'user') {
+        return { kind: 'blocked_unknown', status: 'unknown' }
+      }
 
       if (existing.status === 'completed') {
         const assistantRow = db
           .prepare(
-            `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, status, created_at
+            `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, reply_to_message_id, status, created_at
              FROM messages
-             WHERE chat_id = ? AND seq > ? AND role = 'assistant'
-             ORDER BY seq ASC
+             WHERE chat_id = ? AND reply_to_message_id = ? AND role = 'assistant'
              LIMIT 1`
           )
-          .get(input.chatId, existing.seq)
+          .get(input.chatId, existing.id)
 
         if (assistantRow) {
           return {
@@ -646,12 +650,24 @@ export function beginChatTurn(input: {
         }
       }
 
+      const existingLinkedAssistant = db
+        .prepare(
+          `SELECT id
+           FROM messages
+           WHERE chat_id = ? AND reply_to_message_id = ? AND role = 'assistant'
+           LIMIT 1`
+        )
+        .get(input.chatId, existing.id)
+
+      if (existingLinkedAssistant) {
+        return { kind: 'blocked_unknown', status: 'unknown' }
+      }
+
       // Either 'failed' (confirmed pre-execution failure) or 'unknown'/'aborted' with idempotencyVerified === true
       const now = new Date().toISOString()
-      db.prepare(`UPDATE messages SET status = 'pending' WHERE id = ? AND chat_id = ?`).run(
-        existing.id,
-        input.chatId
-      )
+      db.prepare(
+        `UPDATE messages SET status = 'pending' WHERE id = ? AND chat_id = ? AND role = 'user'`
+      ).run(existing.id, input.chatId)
       db.prepare(`UPDATE chats SET updated_at = ? WHERE id = ?`).run(now, input.chatId)
 
       const contextMessages = loadContextMessagesInTx(
@@ -715,6 +731,7 @@ export function beginChatTurn(input: {
         parts: input.parts,
         textContent: input.textContent,
         clientRequestId,
+        replyToMessageId: null,
         status: 'pending',
         createdAt: now
       },
@@ -726,6 +743,8 @@ export function beginChatTurn(input: {
 
 export type CompleteChatTurnResult =
   | { committed: false; reason: 'session_changed' }
+  | { committed: false; reason: 'already_completed'; assistantMessage?: ServerMessage }
+  | { committed: false; reason: 'not_pending' }
   | { committed: true; assistantMessage: ServerMessage; chat: ServerChat }
 
 export function completeChatTurnIfSessionMatches(input: {
@@ -754,18 +773,47 @@ export function completeChatTurnIfSessionMatches(input: {
     }
 
     const userRow = db
-      .prepare('SELECT id FROM messages WHERE id = ? AND chat_id = ?')
+      .prepare('SELECT id, role, status FROM messages WHERE id = ? AND chat_id = ?')
       .get(input.userMessageId, input.chatId)
 
-    if (!userRow) {
+    if (!userRow || asString(userRow.role) !== 'user') {
       return { committed: false, reason: 'session_changed' }
     }
 
+    const existingAssistantRow = db
+      .prepare(
+        `SELECT id, chat_id, seq, role, parts_json, text_content, client_request_id, reply_to_message_id, status, created_at
+         FROM messages
+         WHERE chat_id = ? AND reply_to_message_id = ? AND role = 'assistant'
+         LIMIT 1`
+      )
+      .get(input.chatId, input.userMessageId)
+
+    const userStatus = asString(userRow.status)
+    if (existingAssistantRow || userStatus === 'completed') {
+      return {
+        committed: false,
+        reason: 'already_completed',
+        ...(existingAssistantRow ? { assistantMessage: mapMessageRow(existingAssistantRow) } : {})
+      }
+    }
+
+    if (userStatus !== 'pending') {
+      return { committed: false, reason: 'not_pending' }
+    }
+
     const now = new Date().toISOString()
-    db.prepare(`UPDATE messages SET status = 'completed' WHERE id = ? AND chat_id = ?`).run(
-      input.userMessageId,
-      input.chatId
-    )
+    const updateResult = db
+      .prepare(
+        `UPDATE messages
+         SET status = 'completed'
+         WHERE id = ? AND chat_id = ? AND role = 'user' AND status = 'pending'`
+      )
+      .run(input.userMessageId, input.chatId)
+
+    if (Number(updateResult.changes) !== 1) {
+      return { committed: false, reason: 'not_pending' }
+    }
 
     const maxSeqRow = db
       .prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM messages WHERE chat_id = ?')
@@ -775,9 +823,20 @@ export function completeChatTurnIfSessionMatches(input: {
     const partsJson = JSON.stringify(input.assistantParts)
 
     db.prepare(
-      `INSERT INTO messages (id, chat_id, seq, role, parts_json, text_content, client_request_id, status, created_at)
-       VALUES (?, ?, ?, 'assistant', ?, ?, NULL, 'completed', ?)`
-    ).run(assistantId, input.chatId, nextSeq, partsJson, input.assistantTextContent, now)
+      `INSERT INTO messages (
+         id, chat_id, seq, role, parts_json, text_content,
+         client_request_id, reply_to_message_id, status, created_at
+       )
+       VALUES (?, ?, ?, 'assistant', ?, ?, NULL, ?, 'completed', ?)`
+    ).run(
+      assistantId,
+      input.chatId,
+      nextSeq,
+      partsJson,
+      input.assistantTextContent,
+      input.userMessageId,
+      now
+    )
 
     db.prepare(`UPDATE chats SET updated_at = ? WHERE id = ?`).run(now, input.chatId)
 
@@ -791,6 +850,7 @@ export function completeChatTurnIfSessionMatches(input: {
         parts: input.assistantParts,
         textContent: input.assistantTextContent,
         clientRequestId: null,
+        replyToMessageId: input.userMessageId,
         status: 'completed',
         createdAt: now
       },
@@ -818,7 +878,11 @@ export function updateUserMessageStatusIfSessionMatches(input: {
     }
 
     const result = db
-      .prepare('UPDATE messages SET status = ? WHERE id = ? AND chat_id = ?')
+      .prepare(
+        `UPDATE messages
+         SET status = ?
+         WHERE id = ? AND chat_id = ? AND role = 'user' AND status = 'pending'`
+      )
       .run(input.status, input.userMessageId, input.chatId)
 
     return Number(result.changes) > 0

@@ -44,6 +44,10 @@ const UPSTREAM_FAILED_PRE_EXECUTION_MESSAGE =
 const SESSION_CHANGED_MESSAGE =
   'השיחה אופסה או נמחקה בזמן ההמתנה לתשובה, ולכן התשובה מהסשן הקודם נדחתה ולא נשמרה.'
 
+const ALREADY_COMPLETED_MESSAGE = 'בקשה זו כבר הושלמה ולא נשמרה תשובה כפולה.'
+
+const NOT_PENDING_MESSAGE = 'סטטוס הבקשה השתנה ולא ניתן להשלימה.'
+
 const REQUEST_ABORTED_MESSAGE =
   'ההמתנה לתשובה הופסקה לבקשתך. ייתכן שהריצה שכבר החלה ב-n8n עדיין נמשכת בצד השרת.'
 
@@ -298,7 +302,13 @@ export async function POST(req: NextRequest): Promise<Response> {
         })
 
         if (!committed.committed) {
-          return new AppError('session_changed', SESSION_CHANGED_MESSAGE).toResponse()
+          if (committed.reason === 'session_changed') {
+            return new AppError('session_changed', SESSION_CHANGED_MESSAGE).toResponse()
+          }
+          if (committed.reason === 'already_completed') {
+            return new AppError('conflict', ALREADY_COMPLETED_MESSAGE).toResponse()
+          }
+          return new AppError('conflict', NOT_PENDING_MESSAGE).toResponse()
         }
 
         return createAssistantReplyStreamResponse(
@@ -371,7 +381,7 @@ export async function POST(req: NextRequest): Promise<Response> {
             })
 
             if (!committed.committed) {
-              throw new Error('session_changed')
+              throw new Error(committed.reason)
             }
 
             for (const part of assistantParts) {
@@ -387,7 +397,10 @@ export async function POST(req: NextRequest): Promise<Response> {
 
             writer.write({ type: 'finish', finishReason: 'stop' })
           } catch (streamError) {
-            if (inFlight.getCancelReason() === 'session_cleared') {
+            if (
+              inFlight.getCancelReason() === 'session_cleared' ||
+              (streamError instanceof Error && streamError.message === 'session_changed')
+            ) {
               logN8nEvent({
                 agentId: agent.id,
                 chatId: chat.id,
@@ -397,6 +410,32 @@ export async function POST(req: NextRequest): Promise<Response> {
                 durationMs: Date.now() - streamResult.startedAt
               })
               throw new Error(SESSION_CHANGED_MESSAGE)
+            }
+
+            if (streamError instanceof Error && streamError.message === 'already_completed') {
+              logN8nEvent({
+                agentId: agent.id,
+                chatId: chat.id,
+                clientRequestId: parsed.clientRequestId,
+                serverRequestId: streamResult.serverRequestId,
+                outcome: 'conflict',
+                code: 'already_completed',
+                durationMs: Date.now() - streamResult.startedAt
+              })
+              throw new Error(ALREADY_COMPLETED_MESSAGE)
+            }
+
+            if (streamError instanceof Error && streamError.message === 'not_pending') {
+              logN8nEvent({
+                agentId: agent.id,
+                chatId: chat.id,
+                clientRequestId: parsed.clientRequestId,
+                serverRequestId: streamResult.serverRequestId,
+                outcome: 'conflict',
+                code: 'not_pending',
+                durationMs: Date.now() - streamResult.startedAt
+              })
+              throw new Error(NOT_PENDING_MESSAGE)
             }
 
             if (req.signal.aborted) {

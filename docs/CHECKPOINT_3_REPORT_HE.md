@@ -39,6 +39,10 @@
     - בקשה מקבילה בעיבוד (`pending`) נדחית עם `409 request_in_progress`.
     - כשל ודאי לפני ריצה (`ECONNREFUSED`, `401`/`403`/`404`/`405`) נשמר כ-`failed` ומאפשר ניסיון חוזר מפורש עם מיחזור שורת המשתמש ללא כפילות.
     - timeout (`504 upstream_timeout`), ניתוק/שגיאת `5xx`/תשובה פגומה (`502`) או עצירה (`aborted`) נשמרים כ-`unknown` / `aborted` עם **אפס retry אוטומטי**; כש-`idempotencyVerified === false` (ברירת המחדל), ניסיון חוזר עם אותו `clientRequestId` נחסם (`409 outcome_unknown_retry_blocked`).
+- **קישור מפורש של תשובות לשאלות ומניעת השלמה כפולה (תיקון ממצא שמעון ב-[PR #4](https://github.com/dzisu/n8n-agent-chat-lite/pull/4#issuecomment-7521287476)):**
+  - נוספה עמודת `reply_to_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL` בסכמת SQLite ([`src/server/db/schema.ts`](../src/server/db/schema.ts)), כולל מיגרציה אידמפוטנטית ב-`initSchema` למסדי נתונים קיימים (`PRAGMA table_info(messages)` + `ALTER TABLE`) ואינדקס ייחודי חלקי `idx_messages_chat_reply_to ON messages (chat_id, reply_to_message_id) WHERE reply_to_message_id IS NOT NULL`.
+  - ב-[`src/server/db/chat-db.ts`](../src/server/db/chat-db.ts): `completeChatTurnIfSessionMatches` כותב את `reply_to_message_id = input.userMessageId` בכל תשובת `assistant`, הוסר החיפוש הישן מבוסס סדר השורות (`seq > existing.seq`), ובמצב `replay_saved` הפונקציה `beginChatTurn` שולפת אך ורק לפי `chat_id = ? AND reply_to_message_id = ? AND role = 'assistant'` (ללא fallback לסדר שורות).
+  - מניעת השלמה כפולה והגנת שדרוג לאחור: `completeChatTurnIfSessionMatches` מאמתת תחת `BEGIN IMMEDIATE` שאין כבר תשובה משויכת ושהודעת המשתמש בסטטוס `'pending'` (ומעדכנת עם `WHERE ... AND status = 'pending'`), ואם הבקשה כבר הושלמה או אינה `pending` מחזירה `already_completed` / `not_pending` (מטופל ב-[`src/app/api/chat/route.ts`](../src/app/api/chat/route.ts) כ-`409 conflict` או שגיאת קונפליקט בזרם). `updateUserMessageStatusIfSessionMatches` מעדכנת רק כש-`status = 'pending'` כדי למנוע דריסת הודעה שכבר הושלמה.
 - **הערת קבלה מבקרה 0:** סוכני אמת יישארו עם `idempotencyVerified: false` עד להוכחת E2E של יישוב ריצה תקועה ב-`in_progress` ותמיכת הפעולה החיצונית עצמה במפתח אידמפוטנטיות.
 - **רישום לוגים בטוח (`logN8nEvent`):** רישום מזהים וקודי תוצאה/משך בלבד — אפס סודות, אפס כתובות webhook ואפס תוכן הודעות.
 
@@ -103,6 +107,21 @@
    - דסקטופ (`1440×900`): `scrollWidth: 1440`, `innerWidth: 1440` (אפס גלילה אופקית).
    - מובייל (`390×844`): `scrollWidth: 390`, `innerWidth: 390` (אפס גלילה אופקית).
    - ביקורת לוגים מלאה של קונטיינר האפליקציה אישרה `0` דליפות של סיסמאות, session cookies, סודות webhook, כתובות webhook או תוכן הודעות.
+
+### 5.3 אימות תיקון ממצא PR #4 — קישור `reply_to_message_id`, מקביליות בסדר הפוך ומניעת השלמה כפולה
+1. **בדיקות סטטיות ובנייה לאחר התיקון:**
+   - `npx tsc --noEmit` — עבר (exit code `0`).
+   - `npm run lint` (`eslint`) — עבר (exit code `0`).
+   - `npm run build` — עבר (exit code `0`).
+   - `git diff feat/checkpoint-2-storage-auth -- src/components/ui src/hooks/use-mobile.ts src/lib/themes/tweakcn-presets.ts package.json package-lock.json LICENSE` — ריק; `grep -rn "chatRepo" src/` — בתוך `src/store/` בלבד.
+2. **אימות SQLite ישיר (מיגרציה, אינדקס ייחודי ומרוצי השלמה):**
+   - **מיגרציה אידמפוטנטית:** מסד נתונים זמני שנבנה בסכמת `bf2d2c6` (ללא `reply_to_message_id` ועם הודעה ותשובה היסטוריות לא מקושרות) שודרג דרך `getDb()` / `initSchema()`: אומת קיום עמודת `reply_to_message_id` ואינדקס ייחודי `idx_messages_chat_reply_to`, ריצה חוזרת של `initSchema` עברה באידמפוטנטיות, ו-`beginChatTurn` עבור הודעה ישנה ללא קישור מפורש החזיר `blocked_unknown` ללא fallback ל-`seq > existing.seq`.
+   - **השלמה בסדר הפוך ו-replay נפרד:** שתי בקשות (`req-A` ב-`seq 1`, `req-B` ב-`seq 2`) באותה שיחה הושלמו בסדר הפוך (B ב-`seq 3`, A ב-`seq 4`); replay של `req-A` החזיר את תשובת A (`seq 4`) ו-replay של `req-B` החזיר את תשובת B (`seq 3`).
+   - **מניעת השלמה כפולה ודריסת סטטוס:** קריאה שנייה ל-`completeChatTurnIfSessionMatches` על `req-A` החזירה `committed: false, reason: 'already_completed'`; הוספה ישירה ב-SQL של שורה שנייה עם אותו `(chat_id, reply_to_message_id)` נחסמה ע"י `UNIQUE constraint failed`; `updateUserMessageStatusIfSessionMatches` על הודעה שהושלמה החזירה `false`; בקשה שסומנה `aborted` נדחתה בהשלמה עם `reason: 'not_pending'`; `clearChatMessages` ו-`deleteChat` עברו תחת `PRAGMA foreign_keys = ON`.
+3. **אימות HTTP E2E ב-Docker Compose מול `scripts/mock-n8n-webhook.mjs`:**
+   - **שתי בקשות מקבילות לאותה שיחה עם תשובות בסדר הפוך ו-replays נפרדים:** נשלחו במקביל לאותו `chatId` בקשה A (`concurrent-req-a`, `[delay:1500] TAG_ALPHA`) ולאחר 150ms בקשה B (`concurrent-req-b`, `[delay:150] TAG_BETA`). בקשה B חזרה והושלמה ראשונה (`seq 3`, `replyToMessageId === userB.id`, `TAG_BETA`) ובקשה A חזרה והושלמה שנייה (`seq 4`, `replyToMessageId === userA.id`, `TAG_ALPHA`), עם `2` קריאות ל-mock. לאחר מכן בוצע replay נפרד ל-`concurrent-req-a` (החזיר `messageId` של תשובה A ו-`TAG_ALPHA`) ו-replay נפרד ל-`concurrent-req-b` (החזיר `messageId` של תשובה B ו-`TAG_BETA`), ומספר הקריאות ב-`/__mock/requests` נותר `2` (**0 קריאות webhook נוספות**).
+   - **מרוץ מקביל של אותו `clientRequestId`:** בקשה שנייה זהה בזמן `pending` נדחתה עם `409 request_in_progress`, הבקשה הראשונה הסתיימה ב-`200`, ה-mock קיבל קריאה `1` בלבד, וב-DB נשמרו שורת משתמש אחת ותשובה משויכת אחת.
+   - **רגרסיית `Clear history` וביקורת לוגים:** מרוץ `clear` בזמן `[delay:1500]` החזיר `409 session_changed` והשאיר `0` הודעות בשיחה; בדיקת `docker logs` אימתה `0` דליפות של סודות, כתובות webhook או תוכן שיחות.
 
 ---
 
