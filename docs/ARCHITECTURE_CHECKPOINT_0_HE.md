@@ -37,8 +37,7 @@
 
 ### 2.2 פירוט קונטיינר ו־Compose (לבקרה 2)
 - **בסיס Image:** שמירת `node:22-alpine` הקיים ב־`Dockerfile` (`output: 'standalone'`).
-- **דרייבר SQLite:** המלצה ל־`better-sqlite3` (יציב, סינכרוני, תומך WAL וטרנזקציות ללא דגל experimental). שלב `deps` ב־`Dockerfile` יכלול כלי בנייה (`python3 make g++`) כך ש־`runner` יישאר רזה; הוספת `'better-sqlite3'` ל־`serverExternalPackages` ב־`next.config.ts`.
-  *(חלופה ללא תלויות חיצוניות: `node:sqlite` המובנה ב־Node 22 — אך עדיין מסומן experimental בגרסאות Node 22 ולכן עדיף `better-sqlite3` אלא אם דוד יעדיף אפס native build).*
+- **דרייבר SQLite:** בבקרה 2 מומש השימוש ב־`node:sqlite` (`DatabaseSync`) המובנה ב־Node 22 בתוך `node:22-alpine` (`v22.23.5`) כדי לשמור על אפס תלויות native בבנייה (`python3`/`make`/`g++`), תוך שמירה מלאה על הסכמה, ה־WAL ו־PRAGMAs המתוכננים (`better-sqlite3` נשמרה כחלופה מתועדת).
 - **התמדת נתונים:** יצירת תיקיית `/data` ב־`Dockerfile` בבעלות `nextjs:nodejs` (UID/GID `1001`) והצמדת named volume (`chat_data:/data`) ב־`docker-compose.yml`.
 - **חשיפת פורטים:** מיפוי פיתוח ל־`127.0.0.1:3000:3000` בלבד (לעולם לא `0.0.0.0:3000` חשוף לאינטרנט).
 - **סודות בזמן הרצה בלבד:** `docker-compose.yml` יטען משתני סביבה מקובץ `.env` מקומי שאינו ב־git (או `env_file`), ובריפו יישמר רק `.env.example` עם ערכי דמה.
@@ -137,13 +136,16 @@ CREATE UNIQUE INDEX idx_messages_chat_client_req
 
 כל האתר (`/`, `/chat`) וכל נתיבי ה־API (`/api/chat`, `/api/chats/**`, `/api/personas`, `/api/parse-pdf`) חייבים להיות מוגנים בהזדהות יחידה — ללא יוצא מן הכלל (למעט `/api/health` ברשת פנימית או `/login` ו־`/api/auth/login` בחלופה ב').
 
-### חלופה א׳ (מועדפת בכפוף לאימות סביבת הפריסה — בהתאם להחלטה 6 ב־PR #1): הזדהות ב־Reverse Proxy מאובטח ב־TLS + שכבת אימות פנימית
+> **הכרעת שער ההזדהות בבקרה 2 (דוד ושמעון, 2026-12-08, [PR #2](https://github.com/dzisu/n8n-agent-chat-lite/pull/2#issuecomment-7506855514)):**
+> מאחר שלא אומת Reverse Proxy קיים עם TLS + Auth המכסה את כלל נתיבי ה־API בסביבה הנוכחית, הוכרע לשלב א׳ לבחור ב**חלופה ב׳ (`AUTH_MODE=local`, `fail-closed`)** — כניסה מובנית מינימלית למשתמש יחיד. כדי לשמור על היקף שלב א׳, **`AUTH_MODE=proxy` אינו ממומש בשלב זה** (ללא שירות proxy ייעודי וללא אינטגרציה עם proxy חיצוני) ומתועד להלן כאפשרות עתידית בלבד. הגשת האתר ב־HTTP ללא TLS אינה פריסה מאושרת.
+
+### חלופה א׳ (אפשרות עתידית בלבד — לא מומשה בשלב א׳): הזדהות ב־Reverse Proxy מאובטח ב־TLS + שכבת אימות פנימית
 - חלופה זו תיבחר **רק אם יאומת** לפני בקרה 2 שבסביבת הפריסה קיים Reverse Proxy מאובטח ב־TLS עם מנגנון Auth זמין, ושהוא מגן על כלל האתר ועל **כל** נתיבי ה־API (`/api/chat`, `/api/chats/**`, `/api/personas`, `/api/parse-pdf` וכו׳) לפני שהבקשה מגיעה לקונטיינר.
 - הקונטיינר מאזין רק ברשת Docker פנימית / `127.0.0.1` ולא נגיש ישירות מהאינטרנט.
 - להגנת עומק (Defense in Depth): ה־Proxy מוסיף header פנימי קבוע (למשל `X-Internal-Proxy-Secret` + `X-Authenticated-User`) שהאפליקציה מאמתת ב־`proxy.ts` ובכל Route Handler (`requireAuth`) מול משתנה סביבה `PROXY_AUTH_SHARED_SECRET`.
 - אם בסביבת הפריסה לא יאומת מנגנון Proxy + Auth המכסה את כלל נתיבי ה־API, **לא ממשיכים אוטומטית** אלא מציגים לדוד חלופה מלאה (כגון חלופה ב׳ להלן) לאישור לפני תחילת בקרה 2.
 
-### חלופה ב׳ (חלופה מלאה אם אין מנגנון Auth קיים ב־Reverse Proxy): התחברות יחידה מובנית באפליקציה
+### חלופה ב׳ (נבחרה והוטמעה לבקרה 2 / שלב א׳): התחברות יחידה מובנית באפליקציה (`AUTH_MODE=local`)
 - סיסמת משתמש יחיד מוגדרת ב־env כ־hash (`APP_AUTH_PASSWORD_HASH`, scrypt/argon2id) + `APP_SESSION_SECRET` לחתימת cookie.
 - מסך `/login` מינימלי, `POST /api/auth/login` (עם rate limit), `POST /api/auth/logout`, ו־cookie מסוג `HttpOnly; Secure; SameSite=Lax`.
 - אכיפה כפולה:
@@ -151,7 +153,7 @@ CREATE UNIQUE INDEX idx_messages_chat_client_req
   2. קריאה מפורשת ל־`requireAuth(req)` בראש כל Route Handler (כולל `/api/parse-pdf`!) כדי למנוע עקיפה גם במקרה של שינוי ניתוב.
 
 ### מדיניות Fail-Closed
-- ללא הגדרה תקינה של `AUTH_MODE` (`proxy` או `local`) והסודות הנדרשים לה בזמן ריצה (מחוץ למצב mock מבוקר של בקרה 1), השרת מסרב לבקשות (`401`/`503`) ואינו נפתח לציבור כפתרון זמני.
+- ללא הגדרה תקינה של `AUTH_MODE=local` והסודות הנדרשים לה בזמן ריצה (`APP_AUTH_PASSWORD_HASH`, `APP_SESSION_SECRET`), השרת מסרב לבקשות (`401`/`503`) ואינו נפתח לציבור כפתרון זמני.
 
 ---
 
@@ -324,10 +326,11 @@ CREATE UNIQUE INDEX idx_messages_chat_client_req
 - `src/app/globals.css` — כללי CSS נקודתיים ל־bidi (`unicode-bidi: isolate` ל־inline code, תיקון `text-start` בתוך `.markdown-body`).
 
 ### בקרה 2 — אחסון SQLite, API מדורג, Docker והזדהות
-- **שער כניסה לבקרה 2:** אימות מוקדם ש־Reverse Proxy TLS + Auth זמין בסביבת הפריסה ומגן על כל נתיבי ה־API; אחרת הצגת חלופה מפורטת לדוד לפני תחילת מימוש.
-- `Dockerfile`, `docker-compose.yml` (חדש), `.env.example`, `next.config.ts` (`serverExternalPackages: [..., 'better-sqlite3']`).
-- `src/server/db/sqlite.ts`, `src/server/db/schema.ts`, `src/server/db/chat-db.ts` (חדשים — מודולים עם `import 'server-only'`, כולל `messages.status` עם `'unknown'`).
-- `src/server/auth/require-auth.ts`, `src/proxy.ts` (חדש — לאחר אימות תחביר Next.js 16 ב־`node_modules/next/dist/docs/`), ואם תידרש חלופה ב׳: `src/app/login/page.tsx`, `src/app/api/auth/login/route.ts`, `src/app/api/auth/logout/route.ts`.
+- **שער כניסה לבקרה 2 (הוכרע 2026-12-08):** נבחרה חלופה ב׳ (`AUTH_MODE=local`, fail-closed) ללא מימוש `AUTH_MODE=proxy` בשלב א׳.
+- `Dockerfile`, `docker-compose.yml` (חדש), `.env.example`, `src/types/node-sqlite.d.ts` (חדש — שימוש ב־`node:sqlite` המובנה ב־Node 22 ללא native build).
+- `src/server/db/sqlite.ts`, `src/server/db/schema.ts`, `src/server/db/chat-db.ts` (חדשים — מודולים לשרת בלבד, כולל `messages.status` עם `'unknown'`).
+- `src/server/personas/allowlist.ts` (חדש — allowlist פרסונות בצד השרת) ו־`scripts/hash-password.mjs` (חדש).
+- `src/server/auth/config.ts`, `src/server/auth/password.ts`, `src/server/auth/rate-limit.ts`, `src/server/auth/session.ts`, `src/server/auth/require-auth.ts`, `src/proxy.ts` (חדשים — לאחר אימות תחביר Next.js 16 ב־`node_modules/next/dist/docs/`), `src/app/login/page.tsx`, `src/app/login/login-form.tsx`, `src/app/api/auth/login/route.ts`, `src/app/api/auth/logout/route.ts`.
 - `src/app/api/health/route.ts` (חדש).
 - `src/app/api/personas/route.ts` (חדש).
 - `src/app/api/chats/route.ts`, `src/app/api/chats/[chatId]/route.ts`, `src/app/api/chats/[chatId]/messages/route.ts`, `src/app/api/chats/[chatId]/clear/route.ts` (חדשים; `clear` מנקה הודעות וגם מייצר `session_id` חדש).
