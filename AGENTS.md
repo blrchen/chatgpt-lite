@@ -17,5 +17,6 @@ This version has breaking changes — APIs, conventions, and file structure may 
 ## Design Constraints
 
 - **MUST NOT** add test frameworks unless explicitly requested.
-- **Client-side persistence only.** **MUST NOT** add server-side persistence (API/database/cloud sync) unless explicitly requested.
+- **Server-side persistence is the approved architecture.** Chats and messages are stored in SQLite behind the authenticated API; the browser store is a cache, not the source of truth. Preserve the server-side authorization and agent allowlist on every new route.
 - **`chatRepo` MUST NOT be imported outside `src/store/`.** Components and pages go through store actions or hooks.
+- Keep runtime secrets, real webhook URLs, and user data out of this public repository. The deployment must inject only the specific environment variables needed by the container, not a shared server-wide `.env` wholesale.

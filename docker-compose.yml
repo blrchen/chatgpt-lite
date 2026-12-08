@@ -17,12 +17,21 @@ services:
       - chat_data:/data
       # Mount your runtime agents allowlist outside the repo (never commit config/agents.json):
       # - ./config/agents.json:/config/agents.json:ro
-    env_file:
-      - path: .env
-        required: false
+    # Compose reads .env for interpolation; do not use env_file here. A shared
+    # server-wide .env would otherwise expose every unrelated secret to the app.
     environment:
       NODE_ENV: production
       SQLITE_PATH: /data/chat.sqlite
+      AUTH_MODE: ${AUTH_MODE:-local}
+      APP_AUTH_PASSWORD_HASH: ${APP_AUTH_PASSWORD_HASH:-}
+      APP_SESSION_SECRET: ${APP_SESSION_SECRET:-}
+      APP_SESSION_TTL_SECONDS: ${APP_SESSION_TTL_SECONDS:-604800}
+      APP_COOKIE_SECURE: ${APP_COOKIE_SECURE:-true}
+      N8N_AGENTS_CONFIG_PATH: ${N8N_AGENTS_CONFIG_PATH:-}
+      N8N_AGENTS_JSON: ${N8N_AGENTS_JSON:-}
+      N8N_ALLOW_INSECURE_HTTP_WEBHOOKS: ${N8N_ALLOW_INSECURE_HTTP_WEBHOOKS:-false}
+      # Add only the secret variables named by your agents.json, for example:
+      # N8N_SECRET_AGENT_GENERAL: ${N8N_SECRET_AGENT_GENERAL:-}
     healthcheck:
       test:
         [
