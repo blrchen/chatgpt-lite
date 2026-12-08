@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { AppError } from '@/lib/errors'
 import { requireAuth } from '@/server/auth/require-auth'
 import { deleteChat, getChatById, updateChat } from '@/server/db/chat-db'
+import { abortInFlightForChat } from '@/server/n8n/in-flight'
 import { z } from 'zod'
 
 export const runtime = 'nodejs'
@@ -80,6 +81,8 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
   if (!deleted) {
     return new AppError('not_found', 'Chat not found').toResponse()
   }
+
+  abortInFlightForChat(chatId)
 
   return NextResponse.json(
     { ok: true },

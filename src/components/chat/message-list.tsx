@@ -3,7 +3,14 @@ import { ChatStreamError } from '@/components/chat/chat-stream-error'
 import { Message } from '@/components/chat/message'
 import { AppButton } from '@/components/common/app-button'
 import { isStreamingStatus } from '@/lib/chat-utils'
+import type { ChatMessage } from '@/lib/types'
 import { Loader2 } from 'lucide-react'
+
+const PENDING_THINKING_MESSAGE: ChatMessage = {
+  id: '__pending-thinking__',
+  role: 'assistant',
+  parts: []
+}
 
 export function MessageList(): React.JSX.Element {
   const {
@@ -60,6 +67,11 @@ export function MessageList(): React.JSX.Element {
           </div>
         )
       })}
+      {isStreaming && lastAssistantIndex === -1 && (
+        <div key={PENDING_THINKING_MESSAGE.id}>
+          <Message message={PENDING_THINKING_MESSAGE} isThinking={true} streamPhase={streamPhase} />
+        </div>
+      )}
       <ChatStreamError error={error} onDismissError={onDismissError} />
     </div>
   )

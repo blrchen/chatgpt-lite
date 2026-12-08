@@ -11,6 +11,8 @@ services:
       - "127.0.0.1:${APP_PORT:-3000}:3000"
     volumes:
       - chat_data:/data
+      # Mount your runtime agents allowlist outside the repo (never commit config/agents.json):
+      # - ./config/agents.json:/config/agents.json:ro
     env_file:
       - path: .env
         required: false

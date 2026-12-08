@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { AppError } from '@/lib/errors'
 import { requireAuth } from '@/server/auth/require-auth'
 import { clearChatMessages, getChatById } from '@/server/db/chat-db'
+import { abortInFlightForChat } from '@/server/n8n/in-flight'
 import { getAllowedPersonaById } from '@/server/personas/allowlist'
 
 export const runtime = 'nodejs'
@@ -27,6 +28,8 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
   if (!updatedChat) {
     return new AppError('not_found', 'Chat not found').toResponse()
   }
+
+  abortInFlightForChat(chatId)
 
   return NextResponse.json(
     { chat: updatedChat },

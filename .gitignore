@@ -45,6 +45,8 @@ next-env.d.ts
 # local runtime data and backups
 /data
 /backups
+/config/agents.json
+/config/*.local.json
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

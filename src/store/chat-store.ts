@@ -342,15 +342,20 @@ export const useChatStore = create<ChatState>()(
 
     syncMessagesFromServer: async (chatId) => {
       try {
+        const prevSessionId = get().chatList.find((c) => c.id === chatId)?.sessionId
         const [updatedChat, msgPage] = await Promise.all([
           chatRepo.fetchChat(chatId),
           chatRepo.fetchMessagesPage(chatId, undefined, 50)
         ])
 
-        const cachedMessages = chatRepo.getMessages(chatId) ?? EMPTY_MESSAGES
+        const sessionMatches =
+          prevSessionId !== undefined && prevSessionId === updatedChat.sessionId
+        const cachedMessages = sessionMatches
+          ? (chatRepo.getMessages(chatId) ?? EMPTY_MESSAGES)
+          : EMPTY_MESSAGES
         const latestFirstSeq = msgPage.messages[0]?.seq
         const preservedOlder =
-          typeof latestFirstSeq === 'number'
+          sessionMatches && typeof latestFirstSeq === 'number'
             ? cachedMessages.filter(
                 (msg) => typeof msg.seq === 'number' && msg.seq < latestFirstSeq
               )
