@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type Dispatch,
   type SetStateAction
@@ -11,7 +12,6 @@ import {
 import { buildUserMessageParts, type ChatComposerPayload } from '@/lib/chat-attachments'
 import { createChatTransport } from '@/lib/chat-transport'
 import {
-  DefaultPersona,
   getTextFromParts,
   isStreamingStatus,
   preloadMarkdown,
@@ -20,7 +20,15 @@ import {
 } from '@/lib/chat-utils'
 import { generateId } from '@/lib/id'
 import type { ChatMessage } from '@/lib/types'
-import { selectGetMessagesForChat, selectIsChatHydrated, useChatStore } from '@/store/chat-store'
+import {
+  selectGetMessagesForChat,
+  selectIsChatHydrated,
+  selectIsLoadingOlderMessagesByChatId,
+  selectLoadOlderMessages,
+  selectMessagePaginationByChatId,
+  selectMessagesRevisionByChatId,
+  useChatStore
+} from '@/store/chat-store'
 import { usePersonaStore } from '@/store/persona-store'
 import { useChat, type UseChatHelpers } from '@ai-sdk/react'
 
@@ -34,12 +42,15 @@ interface UseChatSessionReturn {
   streamPhase: ChatStreamPhase
   isLoading: boolean
   isChatHydrated: boolean
+  hasMoreOlderMessages: boolean
+  isLoadingOlderMessages: boolean
   streamError: string | null
   composerError: string | null
   setComposerError: Dispatch<SetStateAction<string | null>>
   handleSend: (payload: ChatComposerPayload) => Promise<boolean>
   handleStop: () => void
-  handleClearMessages: () => void
+  handleClearMessages: () => Promise<void>
+  handleLoadOlderMessages: () => Promise<void>
   handleDismissError: () => void
 }
 
@@ -49,7 +60,7 @@ type ChatSessionError =
 
 type PreparedSendResult =
   | { error: string }
-  | { parts: ReturnType<typeof buildUserMessageParts>; personaPrompt: string }
+  | { parts: ReturnType<typeof buildUserMessageParts>; personaId: string }
 
 type StreamPhaseParams = {
   isLoading: boolean
@@ -176,7 +187,7 @@ function commitConversation(
   }
 
   chatState.commitConversation(chatId, nextConversation, {
-    persist: true,
+    persist: false,
     updateMeta: options.updateMeta,
     resetTitle: options.resetTitle,
     personaName: options.personaName
@@ -225,6 +236,7 @@ async function sendUserMessage({
     resetToolCallPhase()
     preloadMarkdown()
 
+    const clientRequestId = generateId()
     const userMessage: ChatMessage = {
       id: generateId(),
       createdAt: new Date(),
@@ -236,7 +248,11 @@ async function sendUserMessage({
     commitConversation(chatId, [...messages, userMessage], { updateMeta: true })
 
     await sendMessage(userMessage, {
-      body: { prompt: prepared.personaPrompt }
+      body: {
+        chatId,
+        personaId: prepared.personaId,
+        clientRequestId
+      }
     })
     return true
   } catch (err) {
@@ -252,11 +268,22 @@ async function sendUserMessage({
 export function useChatSession(chatId: string): UseChatSessionReturn {
   const getMessagesForChat = useChatStore(selectGetMessagesForChat)
   const isChatHydrated = useChatStore(selectIsChatHydrated)
+  const loadOlderMessages = useChatStore(selectLoadOlderMessages)
+  const messagePaginationMap = useChatStore(selectMessagePaginationByChatId)
+  const isLoadingOlderMap = useChatStore(selectIsLoadingOlderMessagesByChatId)
+  const messagesRevisionMap = useChatStore(selectMessagesRevisionByChatId)
+
+  const pagination = messagePaginationMap[chatId]
+  const hasMoreOlderMessages = Boolean(pagination?.hasMore)
+  const isLoadingOlderMessages = Boolean(isLoadingOlderMap[chatId])
+  const messagesRevision = messagesRevisionMap[chatId] ?? 0
 
   const [sessionError, setSessionError] = useState<ChatSessionError | null>(null)
   const [hasPendingToolCall, setHasPendingToolCall] = useState(false)
-  const [transport] = useState(createChatTransport)
+  const [transport] = useState(() => createChatTransport(chatId))
   const [initialMessages] = useState(() => getMessagesForChat(chatId))
+  const initialRevisionRef = useRef(messagesRevision)
+
   const resetToolCallPhase = useCallback(() => {
     setHasPendingToolCall(false)
   }, [])
@@ -275,7 +302,6 @@ export function useChatSession(chatId: string): UseChatSessionReturn {
     [chatId]
   )
 
-  // Persist only — metadata (updatedAt, title) is handled by commitConversation pre-send.
   const handleFinish = useCallback(
     ({ messages: finalMessages, isAbort }: { messages: ChatMessage[]; isAbort: boolean }) => {
       resetToolCallPhase()
@@ -284,8 +310,9 @@ export function useChatSession(chatId: string): UseChatSessionReturn {
       }
 
       commitMessages(finalMessages)
+      void useChatStore.getState().syncMessagesFromServer(chatId)
     },
-    [commitMessages, commitTrimmedMessages, resetToolCallPhase]
+    [chatId, commitMessages, commitTrimmedMessages, resetToolCallPhase]
   )
 
   const handleError = useCallback(
@@ -318,6 +345,19 @@ export function useChatSession(chatId: string): UseChatSessionReturn {
       hasPendingToolCall
     })
   }, [hasPendingToolCall, isLoading, messages])
+
+  useEffect(() => {
+    if (!isLoading && messagesRevision !== initialRevisionRef.current) {
+      initialRevisionRef.current = messagesRevision
+      setMessages(getMessagesForChat(chatId))
+    }
+  }, [chatId, getMessagesForChat, isLoading, messagesRevision, setMessages])
+
+  useEffect(() => {
+    if (!pagination?.loaded) {
+      void useChatStore.getState().ensureMessagesLoaded(chatId)
+    }
+  }, [chatId, pagination?.loaded])
 
   useEffect(() => {
     if (!error) return
@@ -372,16 +412,7 @@ export function useChatSession(chatId: string): UseChatSessionReturn {
         }
       }
 
-      const persona = chat.personaId
-        ? usePersonaStore.getState().getPersonaById(chat.personaId)
-        : undefined
-      const personaPrompt = persona?.prompt.trim() || DefaultPersona.prompt
-      if (!personaPrompt) {
-        return {
-          error: 'This persona is missing a prompt. Please edit it and try again.'
-        }
-      }
-
+      const personaId = chat.personaId ?? usePersonaStore.getState().getDefaultPersona().id
       const parts = buildUserMessageParts(text, uploadedImages, uploadedDocuments)
       if (parts.length === 0) {
         return {
@@ -397,7 +428,7 @@ export function useChatSession(chatId: string): UseChatSessionReturn {
 
       return {
         parts,
-        personaPrompt
+        personaId
       }
     },
     [chatId, status]
@@ -427,21 +458,20 @@ export function useChatSession(chatId: string): UseChatSessionReturn {
     setMessages(commitTrimmedMessages)
   }, [commitTrimmedMessages, setMessages, stopStream])
 
-  const handleClearMessages = useCallback(() => {
+  const handleClearMessages = useCallback(async () => {
     if (isLoading) return
 
     stopStream()
-    setMessages([])
-    const chatState = useChatStore.getState()
-    const chat = chatState.getChatById(chatId)
-    const persona = chat?.personaId
-      ? usePersonaStore.getState().getPersonaById(chat.personaId)
-      : undefined
-    commitConversation(chatId, [], {
-      resetTitle: true,
-      personaName: persona?.name
-    })
+    const cleared = await useChatStore.getState().clearChatHistory(chatId)
+    if (cleared) {
+      setMessages([])
+    }
   }, [chatId, isLoading, setMessages, stopStream])
+
+  const handleLoadOlderMessages = useCallback(async () => {
+    if (isLoading || isLoadingOlderMessages) return
+    await loadOlderMessages(chatId)
+  }, [chatId, isLoading, isLoadingOlderMessages, loadOlderMessages])
 
   const handleDismissError = useCallback(() => {
     if (!error) {
@@ -467,12 +497,15 @@ export function useChatSession(chatId: string): UseChatSessionReturn {
     streamPhase,
     isLoading,
     isChatHydrated,
+    hasMoreOlderMessages,
+    isLoadingOlderMessages,
     streamError,
     composerError,
     setComposerError,
     handleSend,
     handleStop,
     handleClearMessages,
+    handleLoadOlderMessages,
     handleDismissError
   }
 }

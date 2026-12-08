@@ -1,13 +1,20 @@
 'use client'
 
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { ChatComposer, type ChatComposerHandle } from '@/components/chat/chat-composer'
 import { ChatSessionProvider } from '@/components/chat/chat-session-context'
 import { MessageList } from '@/components/chat/message-list'
 import { Separator } from '@/components/ui/separator'
 import { useChatSession } from '@/hooks/use-chat-session'
+import type { ChatComposerPayload } from '@/lib/chat-attachments'
+import { EMPTY_MESSAGES } from '@/lib/chat-utils'
 import { isMobileViewport } from '@/lib/viewport'
-import { selectCurrentChatId, selectIsChatHydrated, useChatStore } from '@/store/chat-store'
+import {
+  selectCurrentChatId,
+  selectIsChatHydrated,
+  selectOnCreateDefaultChat,
+  useChatStore
+} from '@/store/chat-store'
 import { Loader2 } from 'lucide-react'
 import { StickToBottom } from 'use-stick-to-bottom'
 
@@ -16,6 +23,12 @@ const SAFE_AREA_HORIZONTAL_PADDING =
   'pr-[max(env(safe-area-inset-right),1rem)] pl-[max(env(safe-area-inset-left),1rem)] md:pr-[max(env(safe-area-inset-right),1.5rem)] md:pl-[max(env(safe-area-inset-left),1.5rem)] lg:pr-[max(env(safe-area-inset-right),2rem)] lg:pl-[max(env(safe-area-inset-left),2rem)]'
 const CHAT_COLUMN_CLASS = `@container/chat mx-auto w-full ${CHAT_COLUMN_MAX_WIDTH} ${SAFE_AREA_HORIZONTAL_PADDING}`
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
+const NOOP = () => {}
+
+type PendingInitialSend = {
+  chatId: string
+  payload: ChatComposerPayload
+}
 
 function subscribeToReducedMotionPreference(onChange: () => void): () => void {
   const mediaQuery = window.matchMedia(REDUCED_MOTION_QUERY)
@@ -36,12 +49,82 @@ function LoadingIndicator(): React.JSX.Element {
   )
 }
 
+function EmptyDraftChat({
+  isChatHydrated,
+  pendingSendRef
+}: {
+  isChatHydrated: boolean
+  pendingSendRef: RefObject<PendingInitialSend | null>
+}): React.JSX.Element {
+  const composerRef = useRef<ChatComposerHandle>(null)
+  const onCreateDefaultChat = useChatStore(selectOnCreateDefaultChat)
+  const [composerError, setComposerError] = useState<string | null>(null)
+  const [isCreating, setIsCreating] = useState(false)
+
+  useEffect(() => {
+    if (!isMobileViewport()) {
+      composerRef.current?.focus()
+    }
+  }, [])
+
+  const handleDraftSend = useCallback(
+    async (payload: ChatComposerPayload): Promise<boolean> => {
+      if (isCreating) return false
+      setIsCreating(true)
+      setComposerError(null)
+      try {
+        const created = await onCreateDefaultChat(payload.text)
+        if (!created) {
+          setComposerError('Could not start a new conversation. Please try again.')
+          return false
+        }
+        pendingSendRef.current = { chatId: created.id, payload }
+        return true
+      } finally {
+        setIsCreating(false)
+      }
+    },
+    [isCreating, onCreateDefaultChat, pendingSendRef]
+  )
+
+  return (
+    <ChatSessionProvider
+      messages={EMPTY_MESSAGES}
+      streamStatus="ready"
+      streamPhase="idle"
+      error={null}
+      onDismissError={NOOP}
+      isChatHydrated={isChatHydrated}
+      hasActiveChat={true}
+      isSending={isCreating}
+      composerError={composerError}
+      setComposerError={setComposerError}
+      onClear={NOOP}
+      onStop={NOOP}
+      onSend={handleDraftSend}
+    >
+      <div className="bg-background text-foreground flex min-h-0 flex-1 flex-col items-center justify-center pr-[max(env(safe-area-inset-right),1rem)] pl-[max(env(safe-area-inset-left),1rem)]">
+        <div className="relative flex w-full max-w-2xl -translate-y-6 flex-col gap-10 text-center">
+          <div className="flex flex-col gap-5">
+            <h1 className="text-foreground text-3xl font-medium tracking-tight text-balance md:text-4xl lg:text-5xl">
+              How can I help?
+            </h1>
+          </div>
+          <ChatComposer ref={composerRef} showClear={false} />
+        </div>
+      </div>
+    </ChatSessionProvider>
+  )
+}
+
 function ActiveChat({
   chatId,
-  isChatHydrated
+  isChatHydrated,
+  pendingSendRef
 }: {
   chatId: string
   isChatHydrated: boolean
+  pendingSendRef: RefObject<PendingInitialSend | null>
 }): React.JSX.Element {
   const composerRef = useRef<ChatComposerHandle>(null)
 
@@ -50,12 +133,15 @@ function ActiveChat({
     status,
     streamPhase,
     isLoading,
+    hasMoreOlderMessages,
+    isLoadingOlderMessages,
     streamError,
     composerError,
     setComposerError,
     handleSend,
     handleStop,
     handleClearMessages,
+    handleLoadOlderMessages,
     handleDismissError
   } = useChatSession(chatId)
   const prefersReducedMotion = useSyncExternalStore(
@@ -71,12 +157,23 @@ function ActiveChat({
     }
   }, [chatId])
 
+  useEffect(() => {
+    const pending = pendingSendRef.current
+    if (pending && pending.chatId === chatId) {
+      pendingSendRef.current = null
+      void handleSend(pending.payload)
+    }
+  }, [chatId, handleSend, pendingSendRef])
+
   return (
     <ChatSessionProvider
       messages={messages}
       streamStatus={status}
       streamPhase={streamPhase}
       error={streamError}
+      hasMoreOlderMessages={hasMoreOlderMessages}
+      isLoadingOlderMessages={isLoadingOlderMessages}
+      onLoadOlderMessages={handleLoadOlderMessages}
       onDismissError={handleDismissError}
       isChatHydrated={isChatHydrated}
       hasActiveChat={Boolean(chatId)}
@@ -129,8 +226,9 @@ function ActiveChat({
 function Chat(): React.JSX.Element {
   const currentChatId = useChatStore(selectCurrentChatId)
   const isChatHydrated = useChatStore(selectIsChatHydrated)
+  const pendingSendRef = useRef<PendingInitialSend | null>(null)
 
-  if (!isChatHydrated || !currentChatId) {
+  if (!isChatHydrated) {
     return (
       <div className="flex h-full min-h-[60dvh] flex-col items-center justify-center">
         <div className="relative mb-8">
@@ -154,7 +252,18 @@ function Chat(): React.JSX.Element {
     )
   }
 
-  return <ActiveChat key={currentChatId} chatId={currentChatId} isChatHydrated={isChatHydrated} />
+  if (!currentChatId) {
+    return <EmptyDraftChat isChatHydrated={isChatHydrated} pendingSendRef={pendingSendRef} />
+  }
+
+  return (
+    <ActiveChat
+      key={currentChatId}
+      chatId={currentChatId}
+      isChatHydrated={isChatHydrated}
+      pendingSendRef={pendingSendRef}
+    />
+  )
 }
 
 export default Chat

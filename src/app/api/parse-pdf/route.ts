@@ -4,6 +4,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { AppError } from '@/lib/errors'
 import type { PDFImage } from '@/lib/file-parser'
 import { formatSizeInMB } from '@/lib/size'
+import { requireAuth } from '@/server/auth/require-auth'
 import { MAX_PDF_FILE_SIZE } from '@/services/constant'
 
 export const runtime = 'nodejs'
@@ -68,6 +69,9 @@ async function extractPDFData(parser: PDFParseInstance): Promise<{
 }
 
 export async function POST(req: NextRequest): Promise<Response> {
+  const authError = requireAuth(req)
+  if (authError) return authError
+
   try {
     const formData = await req.formData()
     const fileValue = formData.get('file')

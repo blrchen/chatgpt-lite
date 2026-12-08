@@ -1,0 +1,35 @@
+# Docker Compose configuration for local/isolated Checkpoint 2 verification & development.
+# IMPORTANT: Plain HTTP on 127.0.0.1 is for local/isolated testing ONLY.
+# Serving HTTP without TLS is NOT an approved production deployment.
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:${APP_PORT:-3000}:3000"
+    volumes:
+      - chat_data:/data
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      SQLITE_PATH: /data/chat.sqlite
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  chat_data:

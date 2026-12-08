@@ -2,7 +2,10 @@ import { useCallback, useMemo, useState } from 'react'
 import {
   selectChatList,
   selectCurrentChatId,
+  selectHasMoreChats,
   selectIsChatHydrated,
+  selectIsLoadingMoreChats,
+  selectLoadMoreChats,
   selectOnChangeChat,
   selectOnCreateDefaultChat,
   selectOnDeleteChat,
@@ -47,6 +50,8 @@ export function useSidebarChats({ closeMobile }: UseSidebarChatsArgs): {
   chatList: SidebarChatListItem[]
   pinnedChats: SidebarChatListItem[]
   recentChats: SidebarChatListItem[]
+  hasMoreChats: boolean
+  isLoadingMoreChats: boolean
   renamingChatId: string | null
   renameValue: string
   trimmedRenameValue: string
@@ -54,6 +59,7 @@ export function useSidebarChats({ closeMobile }: UseSidebarChatsArgs): {
   handleNewChat: () => void
   handleOpenPersonaLibrary: () => void
   handleSelectChat: (chat: SidebarChatListItem) => void
+  handleLoadMoreChats: () => void
   startRename: (chatId: string, currentTitle: string) => void
   setRenameValue: (value: string) => void
   cancelRename: () => void
@@ -68,6 +74,9 @@ export function useSidebarChats({ closeMobile }: UseSidebarChatsArgs): {
   const currentChatId = useChatStore(selectCurrentChatId)
   const isChatHydrated = useChatStore(selectIsChatHydrated)
   const chatList = useChatStore(selectChatList)
+  const hasMoreChats = useChatStore(selectHasMoreChats)
+  const isLoadingMoreChats = useChatStore(selectIsLoadingMoreChats)
+  const loadMoreChats = useChatStore(selectLoadMoreChats)
   const onDeleteChat = useChatStore(selectOnDeleteChat)
   const onChangeChat = useChatStore(selectOnChangeChat)
   const onCreateDefaultChat = useChatStore(selectOnCreateDefaultChat)
@@ -80,7 +89,7 @@ export function useSidebarChats({ closeMobile }: UseSidebarChatsArgs): {
   const trimmedRenameValue = renameValue.trim()
 
   const handleNewChat = useCallback(() => {
-    onCreateDefaultChat()
+    void onCreateDefaultChat()
     closePersonaPanel()
     closeMobile()
   }, [closePersonaPanel, closeMobile, onCreateDefaultChat])
@@ -102,7 +111,7 @@ export function useSidebarChats({ closeMobile }: UseSidebarChatsArgs): {
 
   const confirmRename = useCallback(() => {
     if (renamingChatId && trimmedRenameValue) {
-      updateChatTitle(renamingChatId, trimmedRenameValue)
+      void updateChatTitle(renamingChatId, trimmedRenameValue)
     }
     cancelRename()
   }, [cancelRename, renamingChatId, trimmedRenameValue, updateChatTitle])
@@ -113,11 +122,22 @@ export function useSidebarChats({ closeMobile }: UseSidebarChatsArgs): {
 
   const handleSelectChat = useCallback(
     (chat: SidebarChatListItem): void => {
-      onChangeChat(chat)
+      void onChangeChat(chat)
       closePersonaPanel()
       closeMobile()
     },
     [closeMobile, closePersonaPanel, onChangeChat]
+  )
+
+  const handleLoadMoreChats = useCallback((): void => {
+    void loadMoreChats()
+  }, [loadMoreChats])
+
+  const handleTogglePin = useCallback(
+    (chatId: string, nextPinned: boolean): void => {
+      void updateChatPinned(chatId, nextPinned)
+    },
+    [updateChatPinned]
   )
 
   const confirmDeleteChat = useCallback((): void => {
@@ -125,7 +145,7 @@ export function useSidebarChats({ closeMobile }: UseSidebarChatsArgs): {
       return
     }
 
-    onDeleteChat(chatPendingDelete)
+    void onDeleteChat(chatPendingDelete)
     setChatPendingDelete(null)
   }, [chatPendingDelete, onDeleteChat])
 
@@ -143,6 +163,8 @@ export function useSidebarChats({ closeMobile }: UseSidebarChatsArgs): {
     chatList,
     pinnedChats,
     recentChats,
+    hasMoreChats,
+    isLoadingMoreChats,
     renamingChatId,
     renameValue,
     trimmedRenameValue,
@@ -150,11 +172,12 @@ export function useSidebarChats({ closeMobile }: UseSidebarChatsArgs): {
     handleNewChat,
     handleOpenPersonaLibrary,
     handleSelectChat,
+    handleLoadMoreChats,
     startRename,
     setRenameValue,
     cancelRename,
     confirmRename,
-    handleTogglePin: updateChatPinned,
+    handleTogglePin,
     handleDeleteChat,
     handleDeleteConfirmOpenChange,
     confirmDeleteChat

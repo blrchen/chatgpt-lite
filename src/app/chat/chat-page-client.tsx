@@ -11,18 +11,15 @@ import { cn } from '@/lib/utils'
 import { selectHydrate, selectOnCreateChat, useChatStore } from '@/store/chat-store'
 import {
   selectClosePersonaPanel,
-  selectPersonaModalOpen,
   selectPersonaPanelOpen,
   usePersonaUiStore
 } from '@/store/persona-ui-store'
 
-const PersonaModal = dynamic(() => import('./persona-modal'))
 const PersonaPanel = dynamic(() => import('./persona-panel'))
 
 function ChatExperience(): React.JSX.Element {
   const onCreateChat = useChatStore(selectOnCreateChat)
   const closePersonaPanel = usePersonaUiStore(selectClosePersonaPanel)
-  const isPersonaModalOpen = usePersonaUiStore(selectPersonaModalOpen)
   const isPersonaPanelOpen = usePersonaUiStore(selectPersonaPanelOpen)
 
   const [animReady, setAnimReady] = useState(false)
@@ -37,8 +34,8 @@ function ChatExperience(): React.JSX.Element {
     }
   }, [])
   const handleStartPersonaChat = useCallback(
-    (persona: Persona) => {
-      onCreateChat(persona)
+    async (persona: Persona) => {
+      await onCreateChat(persona)
       closePersonaPanel()
     },
     [closePersonaPanel, onCreateChat]
@@ -65,7 +62,6 @@ function ChatExperience(): React.JSX.Element {
         <Chat />
         {isPersonaPanelOpen ? <PersonaPanel onStartChat={handleStartPersonaChat} /> : null}
       </div>
-      {isPersonaModalOpen ? <PersonaModal /> : null}
     </SidebarProvider>
   )
 }
@@ -75,7 +71,7 @@ export default function ChatPageClient(): React.JSX.Element {
 
   useEffect(() => {
     startTransition(() => {
-      hydrate()
+      void hydrate()
     })
   }, [hydrate])
 

@@ -1,11 +1,21 @@
+import { getTextFromParts } from '@/lib/chat-utils'
+import { generateId } from '@/lib/id'
 import type { ChatMessage } from '@/lib/types'
 import { DefaultChatTransport } from 'ai'
 
-export function createChatTransport() {
+export function createChatTransport(chatId: string) {
   return new DefaultChatTransport<ChatMessage>({
     api: '/api/chat',
+    credentials: 'same-origin',
     prepareSendMessagesRequest: ({ messages, body, headers }) => {
-      const prompt = typeof body?.prompt === 'string' ? body.prompt : ''
+      const lastMessage = messages.at(-1)
+      const parts = lastMessage?.parts ?? []
+      const text = getTextFromParts(parts)
+      const personaId = typeof body?.personaId === 'string' ? body.personaId : undefined
+      const clientRequestId =
+        typeof body?.clientRequestId === 'string' && body.clientRequestId.length > 0
+          ? body.clientRequestId
+          : generateId()
 
       return {
         headers: {
@@ -13,8 +23,13 @@ export function createChatTransport() {
           Accept: 'text/event-stream'
         },
         body: {
-          prompt,
-          messages: messages.map(({ role, parts }) => ({ role, parts }))
+          chatId,
+          ...(personaId ? { personaId } : {}),
+          clientRequestId,
+          message: {
+            text,
+            parts
+          }
         }
       }
     }

@@ -1,3 +1,5 @@
+import type { ChatMessagePart } from '@/lib/types'
+
 const DATA_URL_REGEX = /^data:([^;]+);base64,(.+)$/i
 const DATA_URL_PREFIX_REGEX = /^data:/i
 
@@ -31,4 +33,36 @@ export function parseBase64DataUrl(dataUrl: string): ParsedBase64DataUrl | null 
 
   const mimeType = normalizeMediaType(match[1])
   return { mimeType, base64: match[2] }
+}
+
+export function getTextFromParts(parts: ChatMessagePart[]): string {
+  const endsWithWhitespace = (value: string) => /\s$/.test(value)
+  const startsWithWhitespace = (value: string) => /^\s/.test(value)
+  let text = ''
+  let previousSegmentWasDocument = false
+
+  for (const part of parts) {
+    if (part.type === 'text') {
+      if (!part.text) continue
+      if (
+        previousSegmentWasDocument &&
+        text.length > 0 &&
+        !endsWithWhitespace(text) &&
+        !startsWithWhitespace(part.text)
+      ) {
+        text += ' '
+      }
+      text += part.text
+      previousSegmentWasDocument = false
+    } else if (part.type === 'data-document') {
+      if (!part.data.name) continue
+      if (text.length > 0 && !endsWithWhitespace(text) && !startsWithWhitespace(part.data.name)) {
+        text += ' '
+      }
+      text += part.data.name
+      previousSegmentWasDocument = true
+    }
+  }
+
+  return text
 }

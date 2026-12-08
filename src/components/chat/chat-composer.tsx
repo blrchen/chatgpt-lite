@@ -9,7 +9,7 @@ import { useVoiceRecognition } from '@/hooks/use-voice-recognition'
 import { getItem, removeItem, setItem } from '@/lib/client-storage'
 import { CACHE_KEY } from '@/services/constant'
 import { selectCurrentChatId, selectGetChatById, useChatStore } from '@/store/chat-store'
-import { selectGetPersonaById, usePersonaStore } from '@/store/persona-store'
+import { selectGetDefaultPersona, selectGetPersonaById, usePersonaStore } from '@/store/persona-store'
 
 import { ComposerAttachments } from './composer/composer-attachments'
 import { ComposerError } from './composer/composer-error'
@@ -93,8 +93,11 @@ const ChatComposerComponent = forwardRef<ChatComposerHandle, ChatComposerProps>(
     const currentChatId = useChatStore(selectCurrentChatId)
     const getChatById = useChatStore(selectGetChatById)
     const getPersonaById = usePersonaStore(selectGetPersonaById)
+    const getDefaultPersona = usePersonaStore(selectGetDefaultPersona)
     const activeChat = getChatById(currentChatId)
-    const activePersona = activeChat?.personaId ? getPersonaById(activeChat.personaId) : undefined
+    const activePersona = activeChat?.personaId
+      ? getPersonaById(activeChat.personaId)
+      : getDefaultPersona()
     const supportsAttachments = activePersona?.supportsAttachments ?? false
 
     const hasText = message.trim().length > 0
