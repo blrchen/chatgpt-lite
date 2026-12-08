@@ -1,12 +1,16 @@
-# Docker Compose configuration for local/isolated Checkpoint 2 verification & development.
-# IMPORTANT: Plain HTTP on 127.0.0.1 is for local/isolated testing ONLY.
-# Serving HTTP without TLS is NOT an approved production deployment.
+# Docker Compose configuration for self-hosted deployment readiness & isolated verification.
+# IMPORTANT: Plain HTTP on 127.0.0.1 is for local testing or TLS reverse-proxy upstream ONLY.
+# Serving HTTP directly without a TLS reverse proxy is NOT an approved production deployment.
 
 services:
   app:
     build:
       context: .
       dockerfile: Dockerfile
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     ports:
       - "127.0.0.1:${APP_PORT:-3000}:3000"
     volumes:

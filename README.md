@@ -1,100 +1,56 @@
-# ChatGPT Lite
+# n8n Agent Chat Lite
 
-English | [简体中文](./README.zh-CN.md)
+Self-hosted, single-user chat frontend for n8n webhook agents, built on top of [`blrchen/chatgpt-lite`](https://github.com/blrchen/chatgpt-lite).
 
-ChatGPT Lite is a feature-rich, self-hostable ChatGPT app. Built with Next.js. Ready to deploy and use.
+> **Deployment status:** Preparation & readiness verification only (Checkpoint 4 — **NOT** a merge or deployment approval). Do not deploy, merge, connect to live n8n, or replace the existing site without separate explicit owner approval. Actual server deployment and operations are owned by Shimon (`@dzisu`) after separate owner approval; see [`docs/DEPLOYMENT_CHECKLIST_HE.md`](./docs/DEPLOYMENT_CHECKLIST_HE.md) for the responsibility split and Sign-Off checklist.
 
-## Demo
+## Key Capabilities
 
-Try the [ChatGPT Lite Demo Site](https://gptlite.vercel.app).
+- **n8n Server-Side Adapter (`POST /api/chat`):** The Next.js server acts as a single proxy to allowlisted n8n webhooks. Webhook URLs, auth headers, and secrets live exclusively on the server (`N8N_AGENTS_CONFIG_PATH` / `N8N_AGENTS_JSON` + env secrets).
+- **Per-Chat Session Isolation:** Each chat creates and persists its own server-generated `sessionId`. Opening a new chat or running `Clear history` rotates `sessionId` and cancels/guards against stale in-flight replies.
+- **Persistent SQLite Storage (`node:sqlite` + WAL):** Chats, messages, `reply_to_message_id` links, and persistent login rate-limit buckets are stored in SQLite on a Docker volume (`/data/chat.sqlite`), with cursor pagination.
+- **Fail-Closed Single-User Auth (`AUTH_MODE=local`):** Protects all pages and `/api/*` routes (except `/api/health`, `/api/auth/login`, `/api/auth/logout`) with scrypt password hashing, HMAC-SHA256 `HttpOnly` session cookies, Same-Origin/Referer CSRF checks, and persistent per-IP login rate limiting.
+- **Targeted Hebrew & RTL Support:** Preserves the original ChatGPT Lite layout, Pinned/Recent sidebar, themes, and controls while supporting RTL/mixed-direction text (`dir="auto"`).
+- **Idempotency & Unknown-State Guard:** No automatic retries on ambiguous outcomes (`timeout`, `5xx`, network drop, or `abort`); agents default to `idempotencyVerified: false` until verified end-to-end.
 
-| Light Theme | Dark Theme |
-|:-----------:|:----------:|
-| ![ChatGPT Lite Light Theme](./docs/images/demo.jpg) | ![ChatGPT Lite Dark Theme](./docs/images/demo-dark.jpg) |
+## Quick Start (Isolated Local Verification with Mock Webhook)
 
-## Features
-
-**Features:**
-
-- **Real-time Streaming Responses** - Instant token-by-token output via Server-Sent Events
-- **Rich Markdown Rendering** - Full markdown support with syntax highlighting
-- **Persona System** - Create and switch between custom AI personalities with different system prompts
-- **Multi-conversation Management** - Organize and switch between multiple chat threads
-- **Persistent Chat History** - All conversations saved locally with no server-side database required
-- **File Attachments** - Upload images, PDFs, spreadsheets (XLSX/CSV), and text files directly in chat
-- **Voice Input** - Dictate messages using Web Speech API
-- **Web Search Integration** - Models can search the web when needed, with source citations
-- **Supports OpenAI, Azure OpenAI, and OpenAI-compatible providers**
-- **40+ UI Themes**
-- **Responsive Design** - Desktop and mobile friendly with collapsible sidebar
-
-This project is built on top of [ChatGPT Minimal](https://github.com/blrchen/chatgpt-minimal), extending it with themes, personas, file attachments, voice input, and more. Want something lighter? Check out ChatGPT Minimal. Small codebase, easy to understand, hack, and extend.
-
-## Deployment
-
-For required environment variables, see [Environment Variables](#environment-variables).
-
-### Deploy to Vercel
-
-Deploy instantly by clicking the button below:
-
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fblrchen%2Fchatgpt-lite&project-name=chatgpt-lite&framework=nextjs&repository-name=chatgpt-lite)
-
-### Deploy with Docker
-
-For OpenAI account users:
+1. Copy `.env.example` to `.env` (outside Git; `chmod 600 .env`) and fill:
+   - `APP_AUTH_PASSWORD_HASH` via `node scripts/hash-password.mjs`
+   - `APP_SESSION_SECRET` via `openssl rand -base64 32`
+   - `APP_COOKIE_SECURE=false` **only** for isolated `http://127.0.0.1` testing (must be `true` behind TLS)
+2. Prepare a runtime `agents.json` outside Git from `config/agents.example.json` and mount it read-only in `docker-compose.yml` (or set `N8N_AGENTS_JSON`).
+3. Build and start with Docker Compose:
 
 ```bash
-docker run -d -p 3000:3000 \
-   -e OPENAI_API_KEY="<YOUR_OPENAI_API_KEY>" \
-   blrchen/chatgpt-lite
+docker compose build
+docker compose up -d app
+curl -fsS http://127.0.0.1:3000/api/health
 ```
 
-For Azure OpenAI account users:
+> **Security Warning:** `docker-compose.yml` binds `127.0.0.1:3000:3000` only. Never expose port `3000` directly on `0.0.0.0` to the internet. For deployment, the site uses a dual-layer model: the internal `AUTH_MODE=local` login remains active (Phase 1 single-user, no multi-user or chat UX changes), protected externally by **Cloudflare Access** restricted to the owner's authorized email (never stored in the repo), covering **all** routes including `/api/*` with zero direct origin bypass, alongside TLS and proper proxy headers (`Host`/`X-Forwarded-Host`, `X-Real-IP`, `X-Forwarded-For`). See [`docs/DEPLOYMENT_CHECKLIST_HE.md`](./docs/DEPLOYMENT_CHECKLIST_HE.md) for full details and Sign-Off criteria.
 
-```bash
-docker run -d -p 3000:3000 \
-   -e AZURE_OPENAI_RESOURCE_NAME="<YOUR_AZURE_RESOURCE_NAME>" \
-   -e AZURE_OPENAI_API_KEY="<YOUR_AZURE_OPENAI_API_KEY>" \
-   -e AZURE_OPENAI_DEPLOYMENT="<YOUR_AZURE_OPENAI_DEPLOYMENT_NAME>" \
-   blrchen/chatgpt-lite
-```
-
-## Development
-
-### Run Locally
+## Local Development
 
 1. Install Node.js 22+.
-2. Clone this repository.
-3. Install dependencies using `npm install`.
-4. Copy `.env.example` to `.env.local` and update environment variables.
-5. Start the application with `npm run dev`.
-6. Open `http://localhost:3000` in your browser.
+2. Install dependencies: `npm ci`.
+3. Configure `.env.local` (never commit `.env*` other than `.env.example`).
+4. Run `npm run dev` or validate with:
 
-## Environment Variables
+```bash
+npx tsc --noEmit
+npm run lint
+npm run build
+```
 
-The following environment variables are required:
+## Documentation & Operations
 
-For OpenAI account:
+- [Product Requirements (HE)](./docs/PRODUCT_REQUIREMENTS_HE.md)
+- [Deployment Readiness Checklist, Reverse Proxy, Startup & Rollback (HE)](./docs/DEPLOYMENT_CHECKLIST_HE.md)
+- [SQLite WAL-Safe Backup & Restore (HE)](./docs/BACKUP_RESTORE_HE.md)
+- [Environment Template](./.env.example) & [Agents Allowlist Example](./config/agents.example.json)
 
-| Name                | Description                                                                                      | Default Value            |
-| ------------------- | ------------------------------------------------------------------------------------------------ | ------------------------ |
-| OPENAI_API_BASE_URL | (Optional) Use this if you plan to use a reverse proxy for `api.openai.com`.                     | `https://api.openai.com` |
-| OPENAI_API_KEY      | Secret key obtained from the [OpenAI API website](https://platform.openai.com/account/api-keys). |                          |
-| OPENAI_MODEL        | (Optional) GPT model to use                                                                      | `gpt-4o-mini`          |
+## Acknowledgments & License
 
-For Azure OpenAI account:
-
-| Name                       | Description                                    |
-| -------------------------- | ---------------------------------------------- |
-| AZURE_OPENAI_RESOURCE_NAME | Azure resource name (e.g., "my-openai-resource"). |
-| AZURE_OPENAI_API_KEY       | API Key.                                       |
-| AZURE_OPENAI_DEPLOYMENT    | Model deployment name (not the model name). |
-
-## Acknowledgments
-
-- Theme code from [tweakcn](https://github.com/jnsahaj/tweakcn)
-
-## Contribution
-
-PRs of all sizes are welcome.
+- Built on [`blrchen/chatgpt-lite`](https://github.com/blrchen/chatgpt-lite) and [`blrchen/chatgpt-minimal`](https://github.com/blrchen/chatgpt-minimal), licensed under the [MIT License](./LICENSE).
+- Theme presets from [tweakcn](https://github.com/jnsahaj/tweakcn).

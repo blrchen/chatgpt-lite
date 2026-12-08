@@ -27,7 +27,9 @@ export function verifySameOrigin(req: NextRequest): Response | null {
   }
 
   const originHeader = req.headers.get('origin')
-  if (!originHeader) {
+  const refererHeader = req.headers.get('referer')
+  const sourceHeader = originHeader ?? refererHeader
+  if (!sourceHeader) {
     return null
   }
 
@@ -40,8 +42,8 @@ export function verifySameOrigin(req: NextRequest): Response | null {
   }
 
   try {
-    const parsedOrigin = new URL(originHeader)
-    if (parsedOrigin.host !== expectedHost) {
+    const parsedSource = new URL(sourceHeader)
+    if (parsedSource.host !== expectedHost) {
       return jsonAuthError(403, 'forbidden_origin', 'Invalid request origin')
     }
     return null

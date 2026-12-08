@@ -101,18 +101,25 @@ export async function POST(req: NextRequest): Promise<Response> {
     try {
       const parsedPDF = await extractPDFData(parser)
 
-      return NextResponse.json({
-        success: true,
-        name: fileValue.name,
-        content: parsedPDF.content,
-        pages: parsedPDF.pages,
-        images: parsedPDF.images
-      })
+      return NextResponse.json(
+        {
+          success: true,
+          name: fileValue.name,
+          content: parsedPDF.content,
+          pages: parsedPDF.pages,
+          images: parsedPDF.images
+        },
+        {
+          headers: {
+            'Cache-Control': 'no-store'
+          }
+        }
+      )
     } finally {
       await parser.destroy()
     }
   } catch (error) {
-    console.error('PDF parsing error:', error)
+    console.error('PDF parsing error:', error instanceof Error ? error.message : 'unknown error')
     return AppError.from('parse_error', error, 'Failed to parse PDF').toResponse()
   }
 }

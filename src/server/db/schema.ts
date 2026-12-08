@@ -35,6 +35,16 @@ CREATE INDEX IF NOT EXISTS idx_messages_chat_seq
 CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_chat_client_req
   ON messages (chat_id, client_request_id)
   WHERE client_request_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS login_rate_limits (
+  rate_key   TEXT PRIMARY KEY,
+  failures   INTEGER NOT NULL,
+  reset_at   INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_login_rate_limits_reset_at
+  ON login_rate_limits (reset_at ASC);
 `
 
 export function initSchema(db: DatabaseSync): void {
